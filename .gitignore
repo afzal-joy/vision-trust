@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Environments
+.env
+.env.*
+
+# IDE
+.vscode/
+.idea/
+
+# Project run artifacts
+runs/
+artifacts/
+logs/
+*.log
+
+# Local caches/temp
+.pip-cache/
+.tmp/
+
+# Data (anchored so it does not exclude src/vision_trust/data/)
+/data/
+configs/local/
+.commandcode/
+
+# Local-only testing assets, benchmarks, and notes
+/benchmarks/
+/examples/cifar10_sample/
+/examples/demo_data/
+/examples/task_demo_data/
+/examples/generate_demo_data.py
+/examples/generate_task_demo_data.py
+/examples/prepare_cifar10_sample.py
+/examples/run_cifar10_demo.py
+/examples/run_task_demos.py
+/docs/plan-*.md
+/docs/release_checklist.md
+/docs/vision_trust_plain_guide.md
+/docs/benchmarks.md
+/.agents/
