@@ -1,0 +1,163 @@
+name: "vision-trust Evaluation & Gate Action"
+description: "Run vision-trust evaluate, report, compare/drift, CI gates, artifact upload, and PR Markdown Trust Diff comments."
+
+inputs:
+  config:
+    description: "Path to vision-trust evaluation config YAML"
+    required: true
+  policy:
+    description: "Optional path to CI gate policy YAML"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional baseline run directory or registered baseline alias"
+    required: false
+    default: ""
+  output-dir:
+    description: "Directory where evaluation run artifacts will be written"
+    required: false
+    default: "runs/ci"
+  python-version:
+    description: "Python version to set up"
+    required: false
+    default: "3.11"
+  install-extras:
+    description: "Optional pip extras (e.g. torch or dev,torch); empty installs base package"
+    required: false
+    default: "torch"
+  post-pr-comment:
+    description: "Post Markdown Trust Diff summary as a pull request comment"
+    required: false
+    default: "true"
+  upload-artifact:
+    description: "Upload HTML Evidence Pack and JSON reports as workflow artifacts"
+    required: false
+    default: "true"
+
+outputs:
+  run-dir:
+    description: "Path to the generated evaluation run directory"
+    value: ${{ steps.eval.outputs.run_dir }}
+  report-html:
+    description: "Path to the self-contained HTML Evidence Pack"
+    value: ${{ steps.eval.outputs.report_html }}
+  gate-passed:
+    description: "Whether CI gates passed ('true' or 'false')"
+    value: ${{ steps.gate.outputs.passed }}
+  markdown-summary:
+    description: "Path to Markdown Trust Diff summary file"
+    value: ${{ steps.diff.outputs.markdown_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install vision-trust
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        if [ -n "${{ inputs.install-extras }}" ]; then
+          pip install -e "${{ github.action_path }}/../../..[${{ inputs.install-extras }}]"
+        else
+          pip install -e "${{ github.action_path }}/../../.."
+        fi
+
+    - name: Run vision-trust evaluation & build Evidence Pack
+      id: eval
+      shell: bash
+      run: |
+        EVAL_OUT=$(vision-trust evaluate --config "${{ inputs.config }}" --output-dir "${{ inputs.output-dir }}")
+        printf '%s\n' "$EVAL_OUT"
+        RUN_DIR=$(printf '%s\n' "$EVAL_OUT" | awk '/^Run: / {print $2}' | tail -n 1)
+        REPORT_HTML="${RUN_DIR}/report.html"
+        vision-trust report --run "${RUN_DIR}" --html "${REPORT_HTML}"
+        echo "run_dir=${RUN_DIR}" >> "$GITHUB_OUTPUT"
+        echo "report_html=${REPORT_HTML}" >> "$GITHUB_OUTPUT"
+
+    - name: Compare against baseline & compute drift
+      id: diff
+      shell: bash
+      run: |
+        RUN_DIR="${{ steps.eval.outputs.run_dir }}"
+        MD_PATH="${RUN_DIR}/trust_diff.md"
+        if [ -n "${{ inputs.baseline }}" ]; then
+          vision-trust drift --baseline "${{ inputs.baseline }}" --run "${RUN_DIR}" --out "${RUN_DIR}/drift.json"
+          vision-trust compare "${{ inputs.baseline }}" "${RUN_DIR}" \
+            --json "${RUN_DIR}/comparison.json" \
+            --markdown "${MD_PATH}" \
+            --drift "${RUN_DIR}/drift.json"
+        else
+          printf "### \`vision-trust\` Evaluation Summary\n\n- Run: \`%s\`\n" "${RUN_DIR}" > "${MD_PATH}"
+        fi
+        echo "markdown_path=${MD_PATH}" >> "$GITHUB_OUTPUT"
+
+    - name: Evaluate CI gates
+      id: gate
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.policy }}" ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+          echo "exit_code=0" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        RUN_DIR="${{ steps.eval.outputs.run_dir }}"
+        ARGS=(--run "${RUN_DIR}" --policy "${{ inputs.policy }}")
+        if [ -n "${{ inputs.baseline }}" ]; then
+          ARGS+=(--baseline "${{ inputs.baseline }}")
+        fi
+        if [ -f "${RUN_DIR}/drift.json" ]; then
+          ARGS+=(--drift "${RUN_DIR}/drift.json")
+        fi
+        set +e
+        vision-trust gate "${ARGS[@]}" > "${RUN_DIR}/gate_outcome.json"
+        RC=$?
+        set -e
+        cat "${RUN_DIR}/gate_outcome.json"
+        if [ "$RC" -eq 0 ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+        fi
+        echo "exit_code=${RC}" >> "$GITHUB_OUTPUT"
+
+    - name: Upload Evidence Pack artifacts
+      if: ${{ inputs.upload-artifact == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: vision-trust-evidence-pack
+        path: |
+          ${{ steps.eval.outputs.run_dir }}/report.html
+          ${{ steps.eval.outputs.run_dir }}/report.json
+          ${{ steps.eval.outputs.run_dir }}/drift.json
+          ${{ steps.eval.outputs.run_dir }}/comparison.json
+          ${{ steps.eval.outputs.run_dir }}/gate_outcome.json
+          ${{ steps.diff.outputs.markdown_path }}
+        if-no-files-found: ignore
+
+    - name: Comment PR with Markdown Trust Diff
+      if: ${{ github.event_name == 'pull_request' && inputs.post-pr-comment == 'true' }}
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const mdPath = '${{ steps.diff.outputs.markdown_path }}';
+          if (!fs.existsSync(mdPath)) return;
+          const body = fs.readFileSync(mdPath, 'utf8');
+          await github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body
+          });
+
+    - name: Enforce CI gate verdict
+      shell: bash
+      run: |
+        RC="${{ steps.gate.outputs.exit_code }}"
+        if [ -n "$RC" ] && [ "$RC" -ne 0 ]; then
+          exit "$RC"
+        fi

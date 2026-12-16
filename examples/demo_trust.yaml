@@ -1,0 +1,48 @@
+task: classification
+
+model:
+  adapter: torch_classifier
+  class_names:
+    - class_a
+    - class_b
+  target_layer: layer3
+  embedding_hook: avgpool
+
+dataset:
+  kind: image_folder
+  root: path/to/id_data
+  batch_size: 4
+
+ood_dataset:
+  kind: image_folder
+  root: path/to/ood_data
+  batch_size: 4
+
+suite:
+  attribution:
+    - saliency
+    - integrated_gradients
+    - grad_cam
+  calibration:
+    - ece
+    - temperature_scaling
+  ood:
+    - msp
+    - energy
+    - mahalanobis
+  robustness:
+    - gaussian_noise
+    - brightness
+  abstention: true
+  abstention_threshold: 0.5
+
+calibration:
+  fit_split: 0.5
+  n_bins: 10
+
+runtime:
+  seed: 7
+  device: cpu
+  output_dir: runs/demo
+  save_artifacts: standard
+  save_predictions: true
