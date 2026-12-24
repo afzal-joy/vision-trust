@@ -26,16 +26,16 @@ Works with **PyTorch / torchvision**, **timm**, **Hugging Face `transformers`**,
 
 ```bash
 # Lightweight base install (no PyTorch; works with ONNX and Python callables)
-pip install "git+https://github.com/afzal-joy/vision-trust.git"
+pip install vision-trust
 
 # With PyTorch + torchvision
-pip install "vision-trust[torch] @ git+https://github.com/afzal-joy/vision-trust.git"
+pip install "vision-trust[torch]"
 
 # All optional backends (torch, timm, hf, ultralytics, onnx)
-pip install "vision-trust[all] @ git+https://github.com/afzal-joy/vision-trust.git"
+pip install "vision-trust[all]"
 ```
 
-Individual extras: `[torch]`, `[timm]`, `[hf]`, `[ultralytics]`, `[onnx]`, `[all]`. Run `vision-trust doctor` anytime to see your hardware and installed backends.
+Individual extras: `[torch]`, `[timm]`, `[hf]`, `[ultralytics]`, `[onnx]`, `[all]`. To install the latest development version directly from GitHub: `pip install "git+https://github.com/afzal-joy/vision-trust.git"`. Run `vision-trust doctor` anytime to see your hardware and installed backends.
 
 ## Quickstart
 
