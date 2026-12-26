@@ -344,6 +344,48 @@ def test_target_layer_selection_skips_1x1_prediction_heads() -> None:
     assert layer is model.feature, "must skip 1x1 convs and pick the spatial conv"
 
 
+def test_target_layer_selection_prefers_fused_head_over_depthwise_conv() -> None:
+    """Regression: MobileNetV3/LRASPP and SegFormer use depthwise k>1 convs.
+
+    In depthwise-separable backbones, skipping all 1x1 convs falls back to an
+    internal depthwise conv with no cross-channel semantic mixing, which can
+    invert segmentation heatmaps. Auto-selection must pick the post-depthwise
+    spatial 1x1 fused feature layer while skipping 1x1 global-pooled gates and
+    final class-logit projections.
+    """
+    from vision_trust.methods.region_attribution import _candidate_layers
+
+    class DepthwiseHeadedSegmenter(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            torch.manual_seed(0)
+            self.stem = nn.Conv2d(3, 8, 3, padding=1)
+            self.dw = nn.Conv2d(8, 8, 5, padding=2, groups=8)
+            self.fused = nn.Conv2d(8, 8, 1)
+            self.scale = nn.Conv2d(8, 8, 1)  # global-pooled 1x1 gate like LRASPP
+            self.high_classifier = nn.Conv2d(8, 3, 1)
+            with torch.no_grad():
+                self.stem.weight.abs_()
+                self.dw.weight.abs_()
+                self.fused.weight.abs_()
+                self.high_classifier.weight.abs_()
+
+        def forward(self, x):  # noqa: ANN001
+            h = torch.relu(self.dw(torch.relu(self.stem(x))))
+            feat = torch.relu(self.fused(h))
+            gate = torch.sigmoid(self.scale(h.mean(dim=(-2, -1), keepdim=True)))
+            return {"out": self.high_classifier(feat * gate)}
+
+    model = DepthwiseHeadedSegmenter()
+    cands = _candidate_layers(model, None)
+    assert model.high_classifier not in cands
+    assert cands.index(model.fused) < cands.index(model.dw)
+
+    result = MaskGradCAM().explain(model, _batch(), 1, "img")
+    assert result.metadata["target_layer"] == "fused"
+    assert float(result.attribution.max()) > 0
+
+
 def test_box_attribution_explains_the_requested_detection_not_index_zero() -> None:
     """Regression: detector order and prediction order differ.
 

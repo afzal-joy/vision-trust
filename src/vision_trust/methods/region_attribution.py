@@ -47,6 +47,39 @@ def _normalise(array: np.ndarray) -> np.ndarray:
     return array.astype(np.float32)
 
 
+def _is_depthwise(module: nn.Conv2d) -> bool:
+    """True for depthwise convs (one filter per channel, no cross-channel mixing)."""
+    return module.groups > 1 and module.groups == module.in_channels
+
+
+def _is_logit_or_se_conv(
+    module_name: str, module: nn.Conv2d, last_conv_name: str | None
+) -> bool:
+    """True for 1x1 final class-logit projections or squeeze-and-excite gates."""
+    if module.kernel_size != (1, 1):
+        return False
+    if module_name == last_conv_name:
+        return True
+    parts = module_name.split(".")
+    logit_tokens = {
+        "low_classifier",
+        "high_classifier",
+        "cls_logits",
+        "bbox_pred",
+        "logits",
+        "mask_fcn_logits",
+        "fc1",
+        "fc2",
+    }
+    if any(part in logit_tokens for part in parts):
+        return True
+    if parts[-1] == "classifier" or (
+        len(parts) >= 2 and parts[-2] == "classifier" and "conv" in parts[-1]
+    ):
+        return True
+    return False
+
+
 def _candidate_layers(model: nn.Module, name: str | None) -> list[nn.Module]:
     """Ordered list of layers to try for Grad-CAM, best first.
 
@@ -56,22 +89,67 @@ def _candidate_layers(model: nn.Module, name: str | None) -> list[nn.Module]:
     architecturally deep but functionally unused. So we return an ordered list and
     let the caller verify that a gradient actually arrives, falling back until one
     does.
+
+    For standard conv architectures (ResNet, FPN, DeepLabV3, FCN), full-channel
+    spatial convs (`kernel_size != (1, 1)`, non-depthwise) are preferred so 1x1
+    prediction heads are skipped. For depthwise-separable architectures (such as
+    LRASPP MobileNetV3 or SegFormer), the deepest `k > 1` conv is depthwise with
+    no cross-channel semantic mixing; in that case, post-depthwise full-channel
+    1x1 feature projections (such as `classifier.cbr.0` or `decode_head.linear_fuse`)
+    are preferred ahead of internal depthwise convs, while still excluding final
+    class-logit projections and 1x1 global-pooling gates.
     """
     modules = dict(model.named_modules())
     if name is not None:
         layer = modules.get(name)
         return [layer] if layer is not None else []
 
-    _EXCLUDED = ("rpn", "proposal", "roi", "box_head", "predictor")
+    _EXCLUDED = ("rpn", "proposal", "roi", "box_head", "predictor", "aux_classifier")
+    convs: list[tuple[str, nn.Conv2d]] = [
+        (module_name, module)
+        for module_name, module in model.named_modules()
+        if isinstance(module, nn.Conv2d)
+        and not any(token in module_name for token in _EXCLUDED)
+    ]
+    if not convs:
+        return []
+
+    last_conv_name = convs[-1][0]
+    spatial_indices = [
+        idx for idx, (_, mod) in enumerate(convs) if mod.kernel_size != (1, 1)
+    ]
+    deepest_spatial_idx = spatial_indices[-1] if spatial_indices else -1
+    deepest_is_depthwise = deepest_spatial_idx >= 0 and _is_depthwise(
+        convs[deepest_spatial_idx][1]
+    )
+
     ordered: list[nn.Module] = []
-    for module_name, module in reversed(list(model.named_modules())):
-        if not isinstance(module, nn.Conv2d):
-            continue
-        if module.kernel_size == (1, 1):
-            continue
-        if any(token in module_name for token in _EXCLUDED):
-            continue
-        ordered.append(module)
+    seen: set[int] = set()
+
+    def _add(mod: nn.Conv2d) -> None:
+        if id(mod) not in seen:
+            seen.add(id(mod))
+            ordered.append(mod)
+
+    if deepest_is_depthwise:
+        # Depthwise-separable backbone/head: try post-depthwise fused 1x1
+        # semantic feature layers first (deepest first), excluding logit heads.
+        for module_name, mod in reversed(convs[deepest_spatial_idx + 1 :]):
+            if not _is_depthwise(mod) and not _is_logit_or_se_conv(
+                module_name, mod, last_conv_name
+            ):
+                _add(mod)
+
+    # Full-channel spatial (k > 1) convs, deepest first.
+    for _, mod in reversed(convs):
+        if mod.kernel_size != (1, 1) and not _is_depthwise(mod):
+            _add(mod)
+
+    # Depthwise spatial (k > 1) convs as fallback if no full-channel conv worked.
+    for _, mod in reversed(convs):
+        if mod.kernel_size != (1, 1) and _is_depthwise(mod):
+            _add(mod)
+
     return ordered
 
 
@@ -158,6 +236,13 @@ def _cam_from_hooks(
             last_error = RuntimeError(
                 f"Layer '{name}' produced {tuple(acts.shape)}, but Grad-CAM needs "
                 "4-D [B, C, H, W] features."
+            )
+            continue
+
+        if acts.shape[-2] <= 1 and acts.shape[-1] <= 1:
+            last_error = RuntimeError(
+                f"Layer '{name}' produced a 1x1 global feature map "
+                f"{tuple(acts.shape)} with no spatial resolution for Grad-CAM."
             )
             continue
 
