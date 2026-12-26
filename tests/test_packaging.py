@@ -48,4 +48,4 @@ def test_data_subpackage_exists() -> None:
 
 
 def test_version() -> None:
-    assert __version__ == "1.0.0"
+    assert __version__ == "1.1.0"

@@ -1,10 +1,14 @@
 # vision-trust
 
+[![PyPI](https://img.shields.io/pypi/v/vision-trust.svg)](https://pypi.org/project/vision-trust/)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/afzal-joy/vision-trust/blob/main/examples/quickstart_colab.ipynb)
+[![CI](https://github.com/afzal-joy/vision-trust/actions/workflows/ci.yml/badge.svg)](https://github.com/afzal-joy/vision-trust/actions/workflows/ci.yml)
+
 Standard validation metrics like accuracy, mAP, and mIoU only tell you how a computer vision model scored on clean test images. In production, models fail quietly: giving 95% confidence on wrong answers, missing small objects or empty masks, breaking under blur or lighting changes, guessing confidently on unfamiliar inputs, or latching onto background shortcuts instead of the actual object.
 
 **`vision-trust`** audits image classifiers, object detectors, instance segmenters, and semantic segmenters in one Python call or CLI command. It produces a single offline HTML report (`report.html`) that flags **what failed first** and then helps you inspect **why** with visual heatmaps, overlays, and failure cases, plus pass/fail CI gates to catch regressions and data drift before you ship.
 
-![Example offline report overview showing risk alerts and summary metrics](docs/assets/report_overview.png)
+![Example offline report overview showing risk alerts and summary metrics](https://raw.githubusercontent.com/afzal-joy/vision-trust/main/docs/assets/report_overview.png)
 
 ## Quickstart
 
@@ -70,20 +74,20 @@ vision-trust report --run runs/<run_id> --html runs/<run_id>/report.html
 
 Reports walk through model debugging in the order you actually triage a model:
 
-1. **What failed & where edge cases hide:** Automatic risk alerts, a visual Failure Gallery of worst mistakes, per-class breakdowns, custom metadata slices, COCO small/medium/large object buckets, TIDE error taxonomy (`loc`, `cls`, `bkg`, `miss`, `dupe`), empty-box and empty-mask handling, and boundary-vs-interior IoU for segmentation.
+1. **What failed & where edge cases hide:** Automatic risk alerts, a visual Failure Gallery pairing worst mistakes side-by-side with their attribution heatmaps, per-class breakdowns, custom metadata slices, COCO small/medium/large object buckets, TIDE error taxonomy (`loc`, `cls`, `bkg`, `miss`, `dupe`), empty-target false-positive checks (background-only images with zero objects/masks), and boundary-vs-interior IoU for segmentation.
 2. **Is its confidence honest? (Calibration & abstention):** ECE, Brier score, NLL, Box/Mask D-ECE, streaming Pixel ECE, Temperature Scaling, Isotonic calibration, Conformal Prediction (`LAC` / `APS`), and selective abstention curves.
 3. **Does it hold up under blur, noise, and shifts? (Robustness):** Built-in level 1–5 corruptions (`defocus_blur`, `motion_blur`, `gaussian_noise`, `impulse_noise`, `shot_noise`, `brightness`, `contrast`, `jpeg_compression`), synchronized geometric perturbations (flips, rotations, scale, crops with matching masks/boxes), and prediction stability.
 
-   ![Built-in level 1 to 5 image stress tests](docs/assets/corruptions_grid.png)
+   ![Built-in level 1 to 5 image stress tests](https://raw.githubusercontent.com/afzal-joy/vision-trust/main/docs/assets/corruptions_grid.png)
 
 4. **Does it recognize unfamiliar inputs? (OOD detection):** AUROC, AUPR, and FPR@95%TPR via MSP, Energy, Max-Logit, Feature Norm, KNN, Mahalanobis, ODIN, and pixel Entropy (segmentation).
 5. **Why did it predict that? (Attribution):** Grad-CAM, Grad-CAM++, Score-CAM, Integrated Gradients, Saliency, ViT Attention Rollout and Token-CAM, `box_grad_cam` / `d_rise` for individual detections, and `mask_grad_cam` / `mask_guided_grad_cam` for segmentation — paired with deletion/insertion faithfulness scores and model-randomization sanity checks.
 
-   ![Counterfactual BoxGradCAM and MaskGradCAM region heatmaps](docs/assets/counterfactual_attribution.png)
+   ![Counterfactual BoxGradCAM and MaskGradCAM region heatmaps](https://raw.githubusercontent.com/afzal-joy/vision-trust/main/docs/assets/counterfactual_attribution.png)
 
 ## Supported Tasks & Backends
 
-![Real predictions across classification, object detection, instance segmentation, and semantic segmentation](docs/assets/tasks_overview.png)
+![Real predictions across classification, object detection, instance segmentation, and semantic segmentation](https://raw.githubusercontent.com/afzal-joy/vision-trust/main/docs/assets/tasks_overview.png)
 
 | Task | `task=` argument | Core metrics & diagnostics |
 |---|---|---|
@@ -100,6 +104,7 @@ Ready-to-run scripts under [`examples/`](examples/):
 
 | Example | Model / Framework | Dataset Format | Task |
 |---|---|---|---|
+| [`quickstart_colab.ipynb`](examples/quickstart_colab.ipynb) | Pretrained CIFAR-10 ResNet-20 (zero-setup Colab) | Auto-downloaded CIFAR-10 | Classification |
 | [`timm_cifar10.py`](examples/timm_cifar10.py) | `timm` (`resnet18`, `convnext_tiny`, etc.) | CIFAR-10 / ImageNet folder | Classification |
 | [`torchvision_coco_detection.py`](examples/torchvision_coco_detection.py) | `torchvision` Faster R-CNN & Mask R-CNN | COCO `(annotations.json, images/)` | Detection & Instance Seg |
 | [`ultralytics_yolo_coco.py`](examples/ultralytics_yolo_coco.py) | Ultralytics YOLOv8 / YOLO11 (`.pt`) | COCO `(annotations.json, images/)` | Detection & Instance Seg |

@@ -13,7 +13,7 @@ from vision_trust.reporting.gates import GateOutcome, GateResult
 from vision_trust.reporting.report import TrustReport
 from vision_trust.runner.evaluator import TrustEvaluator
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "ConfigError",

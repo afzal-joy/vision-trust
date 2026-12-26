@@ -323,10 +323,28 @@ class DetectionEvaluator:
                 )
 
             if cfg.suite.attribution:
+                # Prioritize images with the most detection errors so Failure
+                # Gallery cards receive paired side-by-side attribution heatmaps.
+                error_ranks: list[tuple[int, int]] = []
+                for idx, (s_item, p_item) in enumerate(
+                    zip(samples_list, predictions, strict=False)
+                ):
+                    matched_flags = (
+                        match_instance_predictions_to_gt(s_item, p_item)
+                        if has_instance_masks
+                        else _match_predictions_to_gt(s_item, p_item)
+                    )
+                    tp = sum(1 for m in matched_flags if m)
+                    fp = len(matched_flags) - tp
+                    n_gt = 0 if s_item.boxes is None else len(s_item.boxes)
+                    fn = max(0, n_gt - tp)
+                    error_ranks.append((-(fp + fn), idx))
+                error_ranks.sort()
+                ordered_idx = [idx for _, idx in error_ranks]
                 attribution_records = _run_box_attribution(
                     adapter=adapter,
-                    samples=samples_list,
-                    predictions=predictions,
+                    samples=[samples_list[i] for i in ordered_idx],
+                    predictions=[predictions[i] for i in ordered_idx],
                     methods=list(cfg.suite.attribution),
                     out_dir=ctx.attr_dir,
                     limit=limit,

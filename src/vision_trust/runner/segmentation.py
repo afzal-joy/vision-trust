@@ -232,10 +232,27 @@ class SegmentationEvaluator:
                 )
 
             if cfg.suite.attribution:
+                # Prioritize images with highest pixel error rate so Failure
+                # Gallery cards receive paired side-by-side attribution heatmaps.
+                seg_ranks: list[tuple[float, int]] = []
+                for idx, (s_item, p_item) in enumerate(
+                    zip(samples_list, predictions, strict=False)
+                ):
+                    err = 0.0
+                    if s_item.mask is not None:
+                        g_m = np.asarray(s_item.mask)
+                        p_m = np.asarray(p_item.semantic_mask)
+                        if g_m.shape == p_m.shape:
+                            valid = g_m != ignore_index
+                            if valid.any():
+                                err = float((p_m[valid] != g_m[valid]).mean())
+                    seg_ranks.append((-err, idx))
+                seg_ranks.sort()
+                ordered_idx = [idx for _, idx in seg_ranks]
                 attribution_section = _run_mask_attribution(
                     adapter=adapter,
-                    samples=samples_list,
-                    predictions=predictions,
+                    samples=[samples_list[i] for i in ordered_idx],
+                    predictions=[predictions[i] for i in ordered_idx],
                     methods=list(cfg.suite.attribution),
                     out_dir=ctx.attr_dir,
                     limit=limit,

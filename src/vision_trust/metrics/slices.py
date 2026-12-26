@@ -441,6 +441,9 @@ def compute_detection_slices(
         "miss": 0,
     }
     per_image_rows: list[dict[str, Any]] = []
+    empty_images = 0
+    empty_images_with_fp = 0
+    empty_total_fps = 0
     for img_idx, (pred, target) in enumerate(zip(predictions, targets, strict=True)):
         gt_b, gt_l = _extract_gt(target)
         p_b = np.asarray(pred.boxes, dtype=float).reshape(-1, 4)
@@ -495,6 +498,11 @@ def compute_detection_slices(
 
         img_fn = int((~used).sum())
         counts["miss"] += int((~(used | blamed)).sum())
+        if len(gt_b) == 0:
+            empty_images += 1
+            if img_fp > 0:
+                empty_images_with_fp += 1
+                empty_total_fps += img_fp
         f1 = (
             2.0 * img_tp / (2.0 * img_tp + img_fp + img_fn)
             if (2 * img_tp + img_fp + img_fn) > 0
@@ -571,6 +579,19 @@ def compute_detection_slices(
             "dominant_error": dominant_error,
             "iou_threshold": iou_threshold,
             "background_iou": background_iou,
+            "score_threshold": score_threshold,
+        },
+        "empty_targets": {
+            "n_empty_images": empty_images,
+            "n_nonempty_images": len(targets) - empty_images,
+            "n_images_with_fp": empty_images_with_fp,
+            "empty_fp_rate": (
+                empty_images_with_fp / empty_images if empty_images > 0 else 0.0
+            ),
+            "total_empty_fps": empty_total_fps,
+            "mean_fps_per_empty_image": (
+                empty_total_fps / empty_images if empty_images > 0 else 0.0
+            ),
             "score_threshold": score_threshold,
         },
         "worst_samples": worst_samples,
@@ -672,6 +693,10 @@ def compute_segmentation_slices(
     boundary_masks: list[np.ndarray] = []
     interior_masks: list[np.ndarray] = []
     per_image_rows: list[dict[str, Any]] = []
+    empty_images = 0
+    empty_images_with_fp = 0
+    empty_fp_fractions: list[float] = []
+    nonempty_images = 0
 
     for img_idx, (pred, target) in enumerate(zip(predictions, targets, strict=True)):
         if target.mask is None:
@@ -709,6 +734,14 @@ def compute_segmentation_slices(
             continue
         p_v = p_mask[valid]
         g_v = g_mask[valid]
+        if not bool((g_v > 0).any()):
+            empty_images += 1
+            fp_pix = int((p_v > 0).sum())
+            if fp_pix > 0:
+                empty_images_with_fp += 1
+            empty_fp_fractions.append(fp_pix / max(int(valid.sum()), 1))
+        else:
+            nonempty_images += 1
         for cls in np.unique(np.concatenate([p_v, g_v])):
             cid = int(cls)
             pm = p_v == cid
@@ -803,6 +836,17 @@ def compute_segmentation_slices(
         "task": "segmentation",
         "per_class": per_class,
         "boundary_vs_interior": boundary_vs_interior,
+        "empty_targets": {
+            "n_empty_images": empty_images,
+            "n_nonempty_images": nonempty_images,
+            "n_images_with_fp": empty_images_with_fp,
+            "empty_fp_rate": (
+                empty_images_with_fp / empty_images if empty_images > 0 else 0.0
+            ),
+            "mean_fp_pixel_fraction": (
+                float(np.mean(empty_fp_fractions)) if empty_fp_fractions else 0.0
+            ),
+        },
         "worst_samples": worst_samples,
         "metadata_slices": metadata_slices,
     }

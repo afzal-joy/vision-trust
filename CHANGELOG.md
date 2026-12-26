@@ -5,6 +5,18 @@ All notable changes to `vision-trust` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-27
+
+### Added
+- **Side-by-side Failure + Heatmap cards in `report.html`:** Failure Gallery cards automatically pair each worst mistake with its matching attribution heatmap (`What failed` | `Why`) across classification, object detection, and semantic segmentation. Detection and segmentation runners also prioritize the worst-failing images when generating attribution overlays.
+- **Empty-target false-positive slice:** `compute_detection_slices` and `compute_segmentation_slices` now report `empty_targets` (false-positive rate, spurious box counts, and false foreground area on background-only images with zero real objects/masks), rendered in `report.html` alongside an automated Overview risk callout.
+- **Zero-setup Colab notebook & popular-model examples:** Added `examples/quickstart_colab.ipynb` (1-click Colab demo) and runnable scripts for `timm`, `torchvision` COCO detection/instance segmentation, Ultralytics YOLO, Hugging Face segmentation, and torch-free ONNX Runtime.
+
+### Fixed
+- **Depthwise segmentation Grad-CAM layer selection:** `MaskGradCAM` now selects fused post-depthwise `1×1` semantic feature layers (such as `classifier.cbr.0` on `LRASPP` and `decode_head.linear_fuse` on `SegFormer`) instead of internal depthwise convolutions or `1×1` global-pooled scale gates.
+- **Jupyter/Colab Matplotlib backend isolation:** `vision_trust.reporting.plots` now uses `Figure` + `FigureCanvasAgg` directly without calling global `matplotlib.use("Agg")`, preserving inline `plt.show()` rendering in notebooks.
+- **PyPI README visuals:** Updated `README.md` screenshots to absolute raw GitHub URLs so images render cleanly on PyPI as well as GitHub.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added

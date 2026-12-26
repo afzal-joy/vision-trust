@@ -559,3 +559,161 @@ def test_detection_and_segmentation_runners_populate_slices(tmp_path: Path) -> N
     assert "boundary_vs_interior" in seg_report.sections["slices"]
     seg_run_dir = Path(seg_cfg.runtime.output_dir) / seg_report.manifest.run_id
     assert (seg_run_dir / "artifacts" / "failures").exists()
+
+
+def test_plots_preserve_active_matplotlib_backend(tmp_path: Path) -> None:
+    """Plotting helpers must use offscreen FigureCanvasAgg without mutating backend."""
+    import matplotlib
+
+    from vision_trust.reporting.plots import save_reliability_diagram
+
+    before = matplotlib.get_backend()
+    out = save_reliability_diagram(
+        {"confidences": [0.5, 0.9], "accuracies": [0.5, 0.85], "counts": [10, 20]},
+        tmp_path / "rel.png",
+    )
+    assert out.exists() and out.stat().st_size > 0
+    assert matplotlib.get_backend() == before
+
+
+def test_detection_and_segmentation_empty_target_slices() -> None:
+    """Empty-target edge cases must report exact false-positive counts and rates."""
+    # Detection: 2 empty-target images (1 with 2 false boxes, 1 clean) + 1 non-empty
+    det_targets = [
+        DetectionInput(
+            sample_id="empty_fp",
+            image=None,
+            boxes=np.zeros((0, 4), dtype=float),
+            labels=np.zeros((0,), dtype=int),
+        ),
+        DetectionInput(
+            sample_id="empty_clean",
+            image=None,
+            boxes=np.zeros((0, 4), dtype=float),
+            labels=np.zeros((0,), dtype=int),
+        ),
+        DetectionInput(
+            sample_id="nonempty",
+            image=None,
+            boxes=np.array([[10.0, 10.0, 40.0, 40.0]]),
+            labels=np.array([1]),
+        ),
+    ]
+    det_preds = [
+        DetectionPrediction(
+            sample_id="empty_fp",
+            boxes=np.array([[5.0, 5.0, 20.0, 20.0], [25.0, 25.0, 35.0, 35.0]]),
+            scores=np.array([0.85, 0.60]),
+            labels=np.array([1, 1]),
+        ),
+        DetectionPrediction(
+            sample_id="empty_clean",
+            boxes=np.array([[1.0, 1.0, 5.0, 5.0]]),
+            scores=np.array([0.10]),  # below score_threshold=0.25 -> ignored
+            labels=np.array([1]),
+        ),
+        DetectionPrediction(
+            sample_id="nonempty",
+            boxes=np.array([[10.0, 10.0, 40.0, 40.0]]),
+            scores=np.array([0.95]),
+            labels=np.array([1]),
+        ),
+    ]
+    det_slices = compute_detection_slices(det_preds, det_targets, score_threshold=0.25)
+    et_det = det_slices["empty_targets"]
+    assert et_det["n_empty_images"] == 2
+    assert et_det["n_nonempty_images"] == 1
+    assert et_det["n_images_with_fp"] == 1
+    assert et_det["empty_fp_rate"] == pytest.approx(0.5)
+    assert et_det["total_empty_fps"] == 2
+    assert et_det["mean_fps_per_empty_image"] == pytest.approx(1.0)
+
+    # Segmentation: 2 all-background images (1 with 25% false FG, 1 clean) + 1 non-empty
+    empty_gt = np.zeros((4, 4), dtype=np.int64)
+    empty_gt[0, 0] = 255  # ignore_index ignored properly (15 valid pixels)
+    fp_pred = np.zeros((4, 4), dtype=np.int64)
+    fp_pred[1, :3] = 1  # 3 false FG pixels out of 15 valid -> 0.20
+    fp_pred[0, 0] = 1  # inside ignore_index -> must not count
+
+    clean_gt = np.zeros((4, 4), dtype=np.int64)
+    clean_pred = np.zeros((4, 4), dtype=np.int64)
+
+    fg_gt = np.zeros((4, 4), dtype=np.int64)
+    fg_gt[2:, 2:] = 1
+    seg_targets = [
+        SegmentationInput(sample_id="s_empty_fp", image=None, mask=empty_gt),
+        SegmentationInput(sample_id="s_empty_ok", image=None, mask=clean_gt),
+        SegmentationInput(sample_id="s_fg", image=None, mask=fg_gt),
+    ]
+    seg_preds = [
+        SegmentationPrediction(sample_id="s_empty_fp", semantic_mask=fp_pred),
+        SegmentationPrediction(sample_id="s_empty_ok", semantic_mask=clean_pred),
+        SegmentationPrediction(sample_id="s_fg", semantic_mask=fg_gt.copy()),
+    ]
+    seg_slices = compute_segmentation_slices(seg_preds, seg_targets, ignore_index=255)
+    et_seg = seg_slices["empty_targets"]
+    assert et_seg["n_empty_images"] == 2
+    assert et_seg["n_nonempty_images"] == 1
+    assert et_seg["n_images_with_fp"] == 1
+    assert et_seg["empty_fp_rate"] == pytest.approx(0.5)
+    assert et_seg["mean_fp_pixel_fraction"] == pytest.approx(0.10)
+
+
+def test_html_failure_gallery_pairs_heatmaps_and_renders_empty_targets(
+    tmp_path: Path,
+) -> None:
+    """Failure cards with matching attribution overlays must render side by side."""
+    fail_path = tmp_path / "artifacts" / "failures" / "f0.png"
+    attr_path = tmp_path / "artifacts" / "attribution" / "grad_cam_img0.png"
+    fail_path.parent.mkdir(parents=True, exist_ok=True)
+    attr_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), color=(180, 40, 40)).save(fail_path)
+    Image.new("RGB", (64, 64), color=(40, 180, 180)).save(attr_path)
+
+    manifest = RunManifest(
+        run_id="r_pair",
+        created_at="now",
+        task=TaskType.DETECTION,
+        artifacts={
+            "failure_00_img0.png": "artifacts/failures/f0.png",
+            "box_attribution_box_grad_cam_img0.png_box_0": (
+                "artifacts/attribution/grad_cam_img0.png"
+            ),
+        },
+    )
+    report = TrustReport(
+        manifest=manifest,
+        summary_data={"map": 0.72},
+        sections={
+            "slices": {
+                "task": "detection",
+                "empty_targets": {
+                    "n_empty_images": 4,
+                    "n_nonempty_images": 16,
+                    "n_images_with_fp": 2,
+                    "empty_fp_rate": 0.5,
+                    "total_empty_fps": 3,
+                    "mean_fps_per_empty_image": 0.75,
+                },
+                "failure_gallery": [
+                    {
+                        "sample_id": "img0.png",
+                        "tp": 0,
+                        "fp": 2,
+                        "fn": 1,
+                        "f1": 0.0,
+                        "image_path": "artifacts/failures/f0.png",
+                    }
+                ],
+            }
+        },
+    )
+    callouts = generate_risk_callouts(report.summary_data, report.sections)
+    assert any("Empty-target false positives" in c["title"] for c in callouts)
+
+    html_text = report.to_html(base_dir=tmp_path)
+    assert "failure-grid has-paired" in html_text
+    assert "fc-pair" in html_text
+    assert "What failed" in html_text
+    assert "Why (Box Grad Cam)" in html_text
+    assert "Empty-Target Edge Case (Background-Only Images)" in html_text

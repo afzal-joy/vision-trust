@@ -168,6 +168,7 @@ class TrustReport:
                     base,
                     html_directory,
                     embed_images=embed_images,
+                    artifacts=self.manifest.artifacts,
                 )
             else:
                 table = _render_section_table(name, value)
@@ -719,6 +720,9 @@ def _assemble_html_document(
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 0.9rem;
   }}
+  .failure-grid.has-paired {{
+    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  }}
   .failure-card {{
     border: 1px solid var(--border-soft);
     border-radius: 8px;
@@ -731,6 +735,25 @@ def _assemble_html_document(
     max-height: 280px;
     object-fit: contain;
     background: #0f172a;
+  }}
+  .fc-pair {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+    background: #0f172a;
+  }}
+  .fc-pane {{
+    display: flex;
+    flex-direction: column;
+    background: #0f172a;
+  }}
+  .fc-pane-label {{
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #e2e8f0;
+    background: #1e293b;
+    padding: 0.22rem 0.5rem;
+    letter-spacing: 0.01em;
   }}
   .failure-card .fc-body {{ padding: 0.6rem 0.75rem; font-size: 0.82rem; }}
 </style>
@@ -1362,6 +1385,28 @@ def generate_risk_callouts(
                     }
                 )
 
+        empty_t = slices.get("empty_targets") or {}
+        if isinstance(empty_t, dict) and int(empty_t.get("n_empty_images", 0)) > 0:
+            fp_rate = float(empty_t.get("empty_fp_rate", 0.0))
+            n_empty = int(empty_t.get("n_empty_images", 0))
+            n_fp_imgs = int(empty_t.get("n_images_with_fp", 0))
+            if fp_rate >= 0.25:
+                callouts.append(
+                    {
+                        "severity": "warning",
+                        "pillar": "Slices",
+                        "title": (
+                            f"Empty-target false positives "
+                            f"({n_fp_imgs}/{n_empty} empty images, {fp_rate:.0%})"
+                        ),
+                        "detail": (
+                            "Model predicts spurious boxes or foreground masks on "
+                            "background-only images; raise score threshold or add "
+                            "hard-negative training examples."
+                        ),
+                    }
+                )
+
     # 6. Underpowered metrics notice
     estimates = summary_data.get("estimates") or {}
     if isinstance(estimates, dict):
@@ -1541,12 +1586,72 @@ def _kv_meaning_table(items: list[tuple[str, Any]]) -> str:
     )
 
 
+_ATTR_METHOD_PRIORITY: tuple[str, ...] = (
+    "grad_cam",
+    "grad_cam_pp",
+    "box_grad_cam",
+    "mask_grad_cam",
+    "mask_guided_grad_cam",
+    "d_rise",
+    "score_cam",
+    "integrated_gradients",
+    "token_grad_cam",
+    "attention_rollout",
+    "saliency",
+    "guided_backprop",
+    "box_occlusion",
+    "mask_occlusion",
+    "occlusion",
+    "batched_occlusion",
+)
+
+
+def _match_sample_attribution(
+    sample_id: str,
+    artifacts: dict[str, str] | None,
+    task: str,
+) -> tuple[str, str] | None:
+    """Find the best attribution overlay artifact matching `sample_id`."""
+    if not sample_id or not artifacts:
+        return None
+    prefixes = {
+        "classification": ("attribution_",),
+        "detection": ("box_attribution_",),
+        "segmentation": ("mask_attribution_",),
+    }.get(task, ("attribution_", "box_attribution_", "mask_attribution_"))
+
+    matches: list[tuple[int, str, str]] = []
+    for key, path_text in artifacts.items():
+        prefix = next((p for p in prefixes if key.startswith(p)), None)
+        if prefix is None:
+            continue
+        rest = key[len(prefix) :]
+        method_name: str | None = None
+        if rest.endswith(f"_{sample_id}"):
+            method_name = rest[: -(len(sample_id) + 1)]
+        elif f"_{sample_id}_" in rest:
+            method_name = rest.split(f"_{sample_id}_", 1)[0]
+        if not method_name:
+            continue
+        try:
+            rank = _ATTR_METHOD_PRIORITY.index(method_name)
+        except ValueError:
+            rank = len(_ATTR_METHOD_PRIORITY)
+        matches.append((rank, method_name, path_text))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (item[0], item[1]))
+    _, best_method, best_path = matches[0]
+    return best_method, best_path
+
+
 def _render_slices_section(
     value: dict[str, Any],
     artifact_root: Path,
     html_dir: Path,
     *,
     embed_images: bool,
+    artifacts: dict[str, str] | None = None,
 ) -> str:
     blocks: list[str] = []
     task = str(value.get("task", ""))
@@ -1729,6 +1834,17 @@ def _render_slices_section(
                 + _kv_meaning_table(bvi_items)
             )
 
+    # 3b. Empty-target / background-only false-positive slice (detection & seg)
+    empty_t = value.get("empty_targets")
+    if isinstance(empty_t, dict) and int(empty_t.get("n_empty_images", 0)) > 0:
+        empty_items = [(str(k), v) for k, v in empty_t.items()]
+        blocks.append(
+            "<h3>Empty-Target Edge Case (Background-Only Images)</h3>"
+            "<p class='muted'>Checks whether the model hallucinates boxes or "
+            "foreground pixels on images with zero real target objects.</p>"
+            + _kv_meaning_table(empty_items)
+        )
+
     # 4. Metadata slices
     meta_slices = value.get("metadata_slices") or {}
     if isinstance(meta_slices, dict) and meta_slices:
@@ -1767,11 +1883,12 @@ def _render_slices_section(
                 )
             )
 
-    # 5. Failure gallery
+    # 5. Failure gallery (paired side-by-side with attribution heatmaps when available)
     gallery = value.get("failure_gallery") or []
     worst = value.get("worst_samples") or []
     if gallery:
         cards_html: list[str] = []
+        any_paired = False
         for entry in gallery:
             img_path = entry.get("image_path")
             src = (
@@ -1782,6 +1899,30 @@ def _render_slices_section(
                 else None
             )
             sample_id = str(entry.get("sample_id", ""))
+            attr_src: str | None = None
+            attr_method_label = ""
+            explicit_attr = entry.get("attribution_path")
+            if entry.get("has_embedded_attribution") and not explicit_attr:
+                attr_src = None
+            elif explicit_attr:
+                attr_src = _resolve_image_src(
+                    str(explicit_attr),
+                    artifact_root,
+                    html_dir,
+                    embed_images=embed_images,
+                )
+                attr_method_label = str(entry.get("attribution_method", "heatmap"))
+            else:
+                matched = _match_sample_attribution(sample_id, artifacts, task)
+                if matched is not None:
+                    attr_method_label, attr_path = matched
+                    attr_src = _resolve_image_src(
+                        attr_path,
+                        artifact_root,
+                        html_dir,
+                        embed_images=embed_images,
+                    )
+
             if task == "classification":
                 conf_v = float(entry.get("confidence", 0.0))
                 detail = (
@@ -1801,28 +1942,56 @@ def _render_slices_section(
                     f"mIoU={float(entry.get('miou', 0.0)):.3f} · "
                     f"err={float(entry.get('error_rate', 0.0)):.1%}"
                 )
-            search_blob = f"{sample_id} {detail}"
-            img_tag = (
-                f"<img src='{html.escape(src)}' alt='{html.escape(sample_id)}'>"
-                if src is not None
-                else "<div class='muted' style='padding:1rem'>Image unavailable</div>"
-            )
+            search_blob = f"{sample_id} {detail} {attr_method_label}"
+            if src is not None and attr_src is not None:
+                any_paired = True
+                pretty_m = _pretty_title(attr_method_label)
+                media_html = (
+                    "<div class='fc-pair'>"
+                    "<div class='fc-pane'>"
+                    "<div class='fc-pane-label'>What failed</div>"
+                    f"<img src='{html.escape(src)}' "
+                    f"alt='{html.escape(sample_id)} failure'>"
+                    "</div>"
+                    "<div class='fc-pane'>"
+                    f"<div class='fc-pane-label'>Why ({html.escape(pretty_m)})</div>"
+                    f"<img src='{html.escape(attr_src)}' "
+                    f"alt='{html.escape(sample_id)} {html.escape(attr_method_label)}'>"
+                    "</div>"
+                    "</div>"
+                )
+            elif src is not None:
+                media_html = (
+                    f"<img src='{html.escape(src)}' alt='{html.escape(sample_id)}'>"
+                )
+            else:
+                media_html = (
+                    "<div class='muted' style='padding:1rem'>Image unavailable</div>"
+                )
             cards_html.append(
                 f"<div class='failure-card' data-search='{html.escape(search_blob)}'>"
-                f"{img_tag}<div class='fc-body'>"
+                f"{media_html}<div class='fc-body'>"
                 f"<div><b>{html.escape(sample_id)}</b></div>"
                 f"<div class='muted'>{html.escape(detail)}</div></div></div>"
             )
+        grid_cls = "failure-grid has-paired" if any_paired else "failure-grid"
+        pair_hint = (
+            " Each card pairs the failure overlay on the left with its matching "
+            "attribution heatmap on the right so you can see what failed and why "
+            "side by side."
+            if any_paired
+            else ""
+        )
         blocks.append(
             "<h3>Failure Gallery</h3>"
             "<p class='muted'>Worst-case errors sorted so the loudest mistakes appear "
             "first (green/cyan = matched or overlay heat, red = false positive or "
-            "pixel error).</p>"
+            f"pixel error).{pair_hint}</p>"
             "<div class='filter-bar'>"
             "<input id='failure-filter' type='search' "
             "placeholder='Filter failures by class, id, or error...'>"
             "</div>"
-            f"<div class='failure-grid'>{''.join(cards_html)}</div>"
+            f"<div class='{grid_cls}'>{''.join(cards_html)}</div>"
         )
     elif worst:
         blocks.append("<h3>Worst Samples</h3>" + _render_generic_table(worst))

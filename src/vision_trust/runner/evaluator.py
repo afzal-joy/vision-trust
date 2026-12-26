@@ -1132,7 +1132,13 @@ class TrustEvaluator:
                         ctx.artifacts[f"failure_{rank:02d}_{sample_item.sample_id}"] = (
                             rel
                         )
-                        failure_gallery.append({**item_info, "image_path": rel})
+                        failure_gallery.append(
+                            {
+                                **item_info,
+                                "image_path": rel,
+                                "has_embedded_attribution": ov_img is not None,
+                            }
+                        )
                 slices_section["failure_gallery"] = failure_gallery
                 ctx.sections["slices"] = slices_section
                 ctx.write_metric_file("slices.json", slices_section)

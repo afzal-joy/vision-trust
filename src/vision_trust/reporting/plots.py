@@ -5,11 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import matplotlib
+import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+
+def _new_figure(figsize: tuple[float, float]) -> tuple[Figure, Any]:
+    """Create an offscreen Agg Figure without changing global matplotlib backend."""
+    fig = Figure(figsize=figsize)
+    FigureCanvasAgg(fig)
+    return fig, fig.add_subplot(111)
 
 
 def save_reliability_diagram(
@@ -39,7 +44,7 @@ def save_reliability_diagram(
     filled = counts > 0
     sparse = filled & (counts < 5)
 
-    fig, ax = plt.subplots(figsize=(6.5, 4.2))
+    fig, ax = _new_figure((6.5, 4.2))
     ax.bar(
         centers[filled & ~sparse],
         accuracies[filled & ~sparse],
@@ -107,7 +112,7 @@ def save_reliability_diagram(
         )
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
+    fig.clear()
     return path
 
 
@@ -125,7 +130,7 @@ def save_ood_histogram(
     id_arr = id_arr[np.isfinite(id_arr)]
     ood_arr = ood_arr[np.isfinite(ood_arr)]
 
-    fig, ax = plt.subplots(figsize=(6, 4))
+    fig, ax = _new_figure((6, 4))
     combined = (
         np.concatenate([id_arr, ood_arr])
         if (id_arr.size or ood_arr.size)
@@ -160,7 +165,7 @@ def save_ood_histogram(
     ax.legend(loc="upper right", framealpha=0.85)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
+    fig.clear()
     return path
 
 
@@ -172,7 +177,7 @@ def save_corruption_plot(
 ) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = _new_figure((8, 4))
     all_xs: set[int] = set()
     for name, severities in by_corruption.items():
         xs = sorted(int(s) for s in severities.keys())
@@ -188,7 +193,7 @@ def save_corruption_plot(
     ax.legend(fontsize=7, ncol=2, loc="lower left", framealpha=0.85)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
+    fig.clear()
     return path
 
 
@@ -223,7 +228,7 @@ def save_per_class_bar(
     ]
 
     height = max(2.4, 0.32 * len(keys) + 1.2)
-    fig, ax = plt.subplots(figsize=(7, height))
+    fig, ax = _new_figure((7, height))
     positions = np.arange(len(values))
     ax.barh(positions, values, color=colours)
     ax.set_yticks(positions)
@@ -243,7 +248,7 @@ def save_per_class_bar(
         ax.axvline(highlight_below, color="#c44e52", linestyle="--", linewidth=1)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
+    fig.clear()
     return path
 
 
@@ -259,7 +264,7 @@ def save_score_histogram(
     path.parent.mkdir(parents=True, exist_ok=True)
     scores_arr = np.asarray(scores, dtype=float)
     scores_arr = scores_arr[np.isfinite(scores_arr)]
-    fig, ax = plt.subplots(figsize=(6, 4))
+    fig, ax = _new_figure((6, 4))
     ax.hist(scores_arr, bins=20, color="#4c72b0", alpha=0.8)
     if scores_arr.size > 0:
         lo = float(scores_arr.min())
@@ -278,5 +283,5 @@ def save_score_histogram(
     ax.set_ylabel("count")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
-    plt.close(fig)
+    fig.clear()
     return path

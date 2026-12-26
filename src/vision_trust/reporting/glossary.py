@@ -972,6 +972,55 @@ METRIC_GUIDE: dict[str, dict[str, str]] = {
             "representations (0.00 = identical)."
         ),
     },
+    "n_empty_images": {
+        "label": "Empty-Target Images",
+        "direction": "info",
+        "plain": (
+            "Images with zero ground-truth objects (detection) or all-background "
+            "masks (segmentation)."
+        ),
+    },
+    "n_nonempty_images": {
+        "label": "Non-Empty Images",
+        "direction": "info",
+        "plain": (
+            "Images containing at least one ground-truth object or foreground pixel."
+        ),
+    },
+    "n_images_with_fp": {
+        "label": "Empty Images With False Positives",
+        "direction": "lower",
+        "plain": (
+            "Empty-target images where the model still predicted spurious boxes "
+            "or foreground pixels."
+        ),
+    },
+    "empty_fp_rate": {
+        "label": "Empty-Target False-Positive Rate",
+        "direction": "lower",
+        "plain": (
+            "Share of empty/background-only images that triggered at least one "
+            "false detection or foreground mask (0.00 = zero hallucinations)."
+        ),
+    },
+    "total_empty_fps": {
+        "label": "Total Empty-Image False Boxes",
+        "direction": "lower",
+        "plain": "Total spurious boxes drawn across all empty-target images.",
+    },
+    "mean_fps_per_empty_image": {
+        "label": "Mean False Boxes per Empty Image",
+        "direction": "lower",
+        "plain": "Average spurious boxes predicted on an image with no real objects.",
+    },
+    "mean_fp_pixel_fraction": {
+        "label": "Mean False Foreground Area (Empty Images)",
+        "direction": "lower",
+        "plain": (
+            "Average fraction of pixels wrongly painted as foreground on "
+            "all-background images."
+        ),
+    },
 }
 
 
