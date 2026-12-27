@@ -732,7 +732,7 @@ def _assemble_html_document(
   .failure-card img {{
     display: block;
     width: 100%;
-    max-height: 280px;
+    height: 220px;
     object-fit: contain;
     background: #0f172a;
   }}
@@ -1483,9 +1483,11 @@ def _render_kpi_strip(summary_data: dict[str, Any]) -> str:
                 f"(n={est.get('n', '?')})"
             )
         hint = info["plain"]
-        if len(hint) > 90:
-            truncated = hint[:87].rsplit(" ", 1)[0]
-            hint = (truncated if truncated else hint[:87]).rstrip(" ,;:") + "..."
+        if len(hint) > 135:
+            truncated = hint[:132].rsplit(" ", 1)[0]
+            if truncated.count("(") > truncated.count(")"):
+                truncated = truncated.rsplit("(", 1)[0]
+            hint = (truncated if truncated else hint[:132]).rstrip(" ,;:(-") + "..."
         lbl_esc = html.escape(info["label"])
         cards.append(
             "<div class='kpi'>"
@@ -1923,6 +1925,7 @@ def _render_slices_section(
                         embed_images=embed_images,
                     )
 
+            has_errors = True
             if task == "classification":
                 conf_v = float(entry.get("confidence", 0.0))
                 detail = (
@@ -1930,18 +1933,21 @@ def _render_slices_section(
                     f"pred: {entry.get('pred_name')} ({conf_v:.1%})"
                 )
             elif task == "detection":
-                tp_v = entry.get("tp", 0)
-                fp_v = entry.get("fp", 0)
-                fn_v = entry.get("fn", 0)
+                tp_v = int(entry.get("tp", 0))
+                fp_v = int(entry.get("fp", 0))
+                fn_v = int(entry.get("fn", 0))
+                has_errors = (fp_v > 0) or (fn_v > 0)
                 detail = (
                     f"F1={float(entry.get('f1', 0.0)):.3f} · "
                     f"TP={tp_v} FP={fp_v} FN={fn_v}"
                 )
             else:
-                detail = (
-                    f"mIoU={float(entry.get('miou', 0.0)):.3f} · "
-                    f"err={float(entry.get('error_rate', 0.0)):.1%}"
-                )
+                err_v = float(entry.get("error_rate", 0.0))
+                has_errors = err_v > 0.0
+                detail = f"mIoU={float(entry.get('miou', 0.0)):.3f} · err={err_v:.1%}"
+            left_label = (
+                "What failed" if has_errors else "Prediction overlay (no errors)"
+            )
             search_blob = f"{sample_id} {detail} {attr_method_label}"
             if src is not None and attr_src is not None:
                 any_paired = True
@@ -1949,7 +1955,7 @@ def _render_slices_section(
                 media_html = (
                     "<div class='fc-pair'>"
                     "<div class='fc-pane'>"
-                    "<div class='fc-pane-label'>What failed</div>"
+                    f"<div class='fc-pane-label'>{html.escape(left_label)}</div>"
                     f"<img src='{html.escape(src)}' "
                     f"alt='{html.escape(sample_id)} failure'>"
                     "</div>"
@@ -1962,7 +1968,10 @@ def _render_slices_section(
                 )
             elif src is not None:
                 media_html = (
+                    "<div class='fc-pane'>"
+                    f"<div class='fc-pane-label'>{html.escape(left_label)}</div>"
                     f"<img src='{html.escape(src)}' alt='{html.escape(sample_id)}'>"
+                    "</div>"
                 )
             else:
                 media_html = (
@@ -2100,10 +2109,13 @@ def _render_section_table(name: str, value: Any) -> str | None:
 
     if name in {"robustness", "geometric"}:
         blocks = []
+        has_abs_drop = "absolute_drop" in value
         scalar_items = [
             (str(k), v)
             for k, v in value.items()
-            if isinstance(v, (int, float)) and not isinstance(v, bool)
+            if isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and not (has_abs_drop and str(k) == "relative_drop")
         ]
         if scalar_items:
             blocks.append(_kv_meaning_table(scalar_items))
@@ -2205,10 +2217,17 @@ def _render_section_table(name: str, value: Any) -> str | None:
             )
             c_rows_list: list[str] = []
             for pt in dict_pts:
+                cov_val = float(pt.get("coverage", 0.0) or 0.0)
                 if pt.get("risk") is not None:
-                    risk_val = pt["risk"]
+                    risk_val = float(pt["risk"])
                 elif pt.get("selective_pixel_accuracy") is not None:
-                    risk_val = 1.0 - float(pt["selective_pixel_accuracy"])
+                    risk_val = (
+                        1.0 - float(pt["selective_pixel_accuracy"])
+                        if cov_val > 0.0
+                        else 0.0
+                    )
+                elif pt.get("precision") is not None:
+                    risk_val = 1.0 - float(pt["precision"]) if cov_val > 0.0 else 0.0
                 else:
                     risk_val = 0.0
                 kept_val = pt.get("n_kept", pt.get("n_kept_pixels", 0))
@@ -2269,15 +2288,28 @@ def _render_section_table(name: str, value: Any) -> str | None:
                     if rec.get("faithfulness_caveat"):
                         caveats.add(str(rec["faithfulness_caveat"]))
                     s_esc = html.escape(str(rec.get("sample_id", "")))
-                    m_esc = html.escape(str(rec.get("method", "")))
+                    raw_method = str(rec.get("method", ""))
+                    m_esc = html.escape(raw_method)
                     r_esc = html.escape(str(rec.get("region_id", "")))
-                    l_esc = html.escape(str(rec.get("target_layer", "auto")))
+                    raw_layer = rec.get("target_layer")
+                    if raw_layer:
+                        layer_cell = f"<code>{html.escape(str(raw_layer))}</code>"
+                    elif raw_method in {
+                        "d_rise",
+                        "box_occlusion",
+                        "mask_occlusion",
+                        "occlusion",
+                        "batched_occlusion",
+                    }:
+                        layer_cell = "<span class='muted'>— (black-box)</span>"
+                    else:
+                        layer_cell = "<code>auto</code>"
                     e_str = _fmt_value(energy) if energy is not None else "—"
                     rec_rows.append(
                         f"<tr><td><b>{s_esc}</b></td>"
                         f"<td><code>{m_esc}</code></td>"
                         f"<td><code>{r_esc}</code></td>"
-                        f"<td class='wrap'><code>{l_esc}</code></td>"
+                        f"<td class='wrap'>{layer_cell}</td>"
                         f"<td class='num'>{e_str}</td>"
                         f"<td>{hit_badge}</td></tr>"
                     )

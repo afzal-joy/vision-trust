@@ -116,6 +116,7 @@ class StreamingPixelCalibrationAccumulator:
             conf = conf_arr[valid]
             if np.any(conf < -1e-6) or np.any(conf > 1.0 + 1e-6):
                 raise ValueError("pixel_confidence values must be in [0, 1]")
+            conf = np.clip(conf, 0.0, 1.0)
             pred_cls = pred[valid]
             gt_valid = gt[valid]
         else:
@@ -381,6 +382,10 @@ def compute_segmentation_abstention(
         "coverage": float(op["coverage"]),
         "selective_pixel_accuracy": float(op["selective_pixel_accuracy"]),
         "selective_miou": float(op["selective_miou"]),
-        "selective_risk": 1.0 - float(op["selective_pixel_accuracy"]),
+        "selective_risk": (
+            1.0 - float(op["selective_pixel_accuracy"])
+            if float(op["coverage"]) > 0.0
+            else 0.0
+        ),
         "curve": curve,
     }

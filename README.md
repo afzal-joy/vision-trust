@@ -100,17 +100,17 @@ Works with **PyTorch / torchvision**, **timm**, **Hugging Face `transformers`**,
 
 ## Examples (Popular Models & Datasets)
 
-Ready-to-run scripts under [`examples/`](examples/):
+Ready-to-run scripts under [`examples/`](https://github.com/afzal-joy/vision-trust/tree/main/examples):
 
 | Example | Model / Framework | Dataset Format | Task |
 |---|---|---|---|
-| [`quickstart_colab.ipynb`](examples/quickstart_colab.ipynb) | Pretrained CIFAR-10 ResNet-20 (zero-setup Colab) | Auto-downloaded CIFAR-10 | Classification |
-| [`timm_cifar10.py`](examples/timm_cifar10.py) | `timm` (`resnet18`, `convnext_tiny`, etc.) | CIFAR-10 / ImageNet folder | Classification |
-| [`torchvision_coco_detection.py`](examples/torchvision_coco_detection.py) | `torchvision` Faster R-CNN & Mask R-CNN | COCO `(annotations.json, images/)` | Detection & Instance Seg |
-| [`ultralytics_yolo_coco.py`](examples/ultralytics_yolo_coco.py) | Ultralytics YOLOv8 / YOLO11 (`.pt`) | COCO `(annotations.json, images/)` | Detection & Instance Seg |
-| [`huggingface_segmentation.py`](examples/huggingface_segmentation.py) | Hugging Face `transformers` (SegFormer / DeepLabV3) | Pascal VOC / `images/` + `masks/` | Semantic Segmentation |
-| [`onnx_classification.py`](examples/onnx_classification.py) | ONNX Runtime (no PyTorch required) | Image folder | Classification |
-| [`classification_quickstart.py`](examples/classification_quickstart.py) | Minimal `torchvision` ResNet-18 | 2-class image folder | Classification |
+| [`quickstart_colab.ipynb`](https://github.com/afzal-joy/vision-trust/blob/main/examples/quickstart_colab.ipynb) | Pretrained CIFAR-10 ResNet-20 (zero-setup Colab) | Auto-downloaded CIFAR-10 | Classification |
+| [`timm_cifar10.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/timm_cifar10.py) | `timm` (`resnet18`, `convnext_tiny`, etc.) | CIFAR-10 / ImageNet folder | Classification |
+| [`torchvision_coco_detection.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/torchvision_coco_detection.py) | `torchvision` Faster R-CNN & Mask R-CNN | COCO `(annotations.json, images/)` | Detection & Instance Seg |
+| [`ultralytics_yolo_coco.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/ultralytics_yolo_coco.py) | Ultralytics YOLOv8 / YOLO11 (`.pt`) | COCO `(annotations.json, images/)` | Detection & Instance Seg |
+| [`huggingface_segmentation.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/huggingface_segmentation.py) | Hugging Face `transformers` (SegFormer / DeepLabV3) | Pascal VOC / `images/` + `masks/` | Semantic Segmentation |
+| [`onnx_classification.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/onnx_classification.py) | ONNX Runtime (no PyTorch required) | Image folder | Classification |
+| [`classification_quickstart.py`](https://github.com/afzal-joy/vision-trust/blob/main/examples/classification_quickstart.py) | Minimal `torchvision` ResNet-18 | 2-class image folder | Classification |
 
 ## Install
 
@@ -173,13 +173,13 @@ And the JSON failure payload returned when a CI gate trips (`exit 2`):
     },
     {
       "name": "max_ece",
-      "message": "max_ece: actual=0.4050 expected <= 0.35"
+      "message": "max_ece: actual=0.4050 expected <= 0.05"
     }
   ]
 }
 ```
 
-A reusable GitHub Action is included at [`.github/actions/vision-trust-action`](.github/actions/vision-trust-action/action.yml):
+A reusable GitHub Action is included at [`.github/actions/vision-trust-action`](https://github.com/afzal-joy/vision-trust/blob/main/.github/actions/vision-trust-action/action.yml):
 
 ```yaml
 - uses: ./.github/actions/vision-trust-action
@@ -194,12 +194,12 @@ A reusable GitHub Action is included at [`.github/actions/vision-trust-action`](
 - **Confidence ranges and small-sample warnings:** Every headline score includes a 95% confidence range and an `UNDERPOWERED` badge when fewer than `30` images are evaluated, so small smoke tests are never mistaken for final proof.
 - **Verified against standard libraries:** Built-in metrics are cross-checked against `scikit-learn`, `scipy`, `torchmetrics`, `pycocotools`, and `captum`, and heatmaps run automatic sanity checks to confirm they actually depend on the trained model.
 - **Built-in blur and noise tests (levels 1–5):** Stress tests need zero extra packages and stay consistent across your own `vision-trust` runs, though their filter formulas differ slightly from external `imagecorruptions` benchmark tables. Compare your models against each other inside `vision-trust`.
-- **Speed vs. sharpness defaults:** Heatmap defaults are tuned to finish quickly on a standard CPU (such as `32` steps for Integrated Gradients and `64px` patches for Box Occlusion). Pass more steps or smaller patches whenever you want finer detail.
+- **Speed vs. sharpness defaults:** Heatmap defaults are tuned to finish quickly on a standard CPU (such as `16` steps for Integrated Gradients in the evaluator runner — `32` standalone — and `32px` patches for Box/Mask Occlusion). Pass more steps or smaller patches whenever you want finer detail.
 
 ## Documentation
 
-- Guides: [Quickstart](docs/quickstart.md) · [Adapters](docs/adapter_guide.md) · [Object Detection](docs/detection_guide.md) · [Segmentation](docs/segmentation_guide.md) · [Concepts](docs/concepts.md)
-- Reference: [Methods](docs/methods.md) · [Statistical Notes](docs/statistics.md) · [CLI Reference](docs/cli_reference.md) · [Config Reference](docs/config_reference.md) · [Changelog](CHANGELOG.md)
+- Guides: [Quickstart](https://github.com/afzal-joy/vision-trust/blob/main/docs/quickstart.md) · [Adapters](https://github.com/afzal-joy/vision-trust/blob/main/docs/adapter_guide.md) · [Object Detection](https://github.com/afzal-joy/vision-trust/blob/main/docs/detection_guide.md) · [Segmentation](https://github.com/afzal-joy/vision-trust/blob/main/docs/segmentation_guide.md) · [Concepts](https://github.com/afzal-joy/vision-trust/blob/main/docs/concepts.md)
+- Reference: [Methods](https://github.com/afzal-joy/vision-trust/blob/main/docs/methods.md) · [Statistical Notes](https://github.com/afzal-joy/vision-trust/blob/main/docs/statistics.md) · [CLI Reference](https://github.com/afzal-joy/vision-trust/blob/main/docs/cli_reference.md) · [Config Reference](https://github.com/afzal-joy/vision-trust/blob/main/docs/config_reference.md) · [Changelog](https://github.com/afzal-joy/vision-trust/blob/main/CHANGELOG.md)
 
 ## Development
 

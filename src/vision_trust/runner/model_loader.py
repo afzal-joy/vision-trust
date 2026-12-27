@@ -78,13 +78,7 @@ def _load_checkpoint(model: Any, checkpoint: str) -> None:
         ) from exc
     if isinstance(state, dict) and "state_dict" in state:
         state = state["state_dict"]
-    if isinstance(state, dict):
-        try:
-            model.load_state_dict(state)
-            return
-        except Exception:
-            pass
-    if hasattr(model, "load_state_dict"):
+    if isinstance(state, dict) and hasattr(model, "load_state_dict"):
         model.load_state_dict(state)
         return
     raise ValueError(f"Unsupported checkpoint format: {checkpoint}")

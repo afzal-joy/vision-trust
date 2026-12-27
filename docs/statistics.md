@@ -101,15 +101,19 @@ A real method's output changes a lot (low correlation). A degenerate method —
 one that ignores the model — produces the same map (correlation near 1.0) and
 **fails**.
 
-The result appears as `sections.attribution_sanity`:
+The result appears as `sections.attribution_sanity`, keyed by attribution method:
 
 ```json
 {
-  "model_randomization": {
-    "method": "saliency",
-    "statistic": 0.106,
-    "passed": true,
-    "threshold": 0.7
+  "saliency": {
+    "model_randomization": {
+      "method": "saliency",
+      "check": "model_randomization",
+      "statistic": 0.106,
+      "passed": true,
+      "threshold": 0.7,
+      "n_samples": 1024
+    }
   }
 }
 ```

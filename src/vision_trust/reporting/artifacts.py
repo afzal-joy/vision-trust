@@ -249,10 +249,9 @@ def _scaled(box: np.ndarray, sx: float, sy: float) -> tuple[float, float, float,
 _SEGMENT_PALETTE = [
     (0, 0, 0),
     (40, 180, 99),
-    (60, 180, 75),
-    (255, 225, 25),
-    (0, 130, 200),
     (245, 130, 48),
+    (0, 130, 200),
+    (255, 225, 25),
     (145, 30, 180),
     (70, 240, 240),
     (240, 50, 230),
@@ -471,9 +470,12 @@ def save_classification_failure_card(
     banner_h = 28
     divider = 4
     if attribution_overlay is not None:
-        overlay_resized = attribution_overlay.convert("RGB").resize(
-            rgb.size, resample=Image.Resampling.BILINEAR
+        overlay_rgb = attribution_overlay.convert("RGB")
+        ov_min = max(1, min(overlay_rgb.width, overlay_rgb.height))
+        ov_resample = (
+            Image.Resampling.NEAREST if ov_min <= 64 else Image.Resampling.BILINEAR
         )
+        overlay_resized = overlay_rgb.resize(rgb.size, resample=ov_resample)
         total_w = rgb.width * 2 + divider
         canvas = Image.new("RGB", (total_w, rgb.height + banner_h), (31, 41, 55))
         canvas.paste(rgb, (0, banner_h))

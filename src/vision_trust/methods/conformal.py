@@ -164,25 +164,15 @@ class SplitConformalClassifier:
         sets: list[list[int]] = []
         if not self.randomized:
             for i in range(len(p)):
-                if math.isinf(qhat):
+                if math.isinf(qhat) or qhat >= 1.0 - 1e-12:
                     chosen = order[i]
+                elif qhat <= 0.0:
+                    chosen = order[i][cum_inclusive[i] <= 0.0]
                 else:
-                    # Stop at the first class reaching cumulative mass >= qhat
-                    # (ignoring trailing p == 0 classes unless qhat == inf).
-                    target_mass = (
-                        min(qhat, float(cum_inclusive[i, -1]) - 1e-12)
-                        if qhat >= 1.0 - 1e-12
-                        else qhat
-                    )
-                    stop_idx = int(
-                        np.searchsorted(cum_inclusive[i], target_mass, side="left")
-                    )
-                    if stop_idx >= len(order[i]):
-                        chosen = order[i]
-                    elif qhat == 0.0 and sorted_probs[i, 0] > 0.0:
-                        chosen = order[i][:0]
-                    else:
-                        chosen = order[i][: stop_idx + 1]
+                    # Include every class whose cumulative mass is <= qhat, plus
+                    # the first boundary class crossing qhat (finite-sample valid).
+                    keep = (cum_before[i] < qhat) | (cum_inclusive[i] <= qhat + 1e-12)
+                    chosen = order[i][keep]
                 sets.append([int(c) for c in chosen])
             return sets
 

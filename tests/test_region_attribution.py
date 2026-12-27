@@ -379,11 +379,19 @@ def test_target_layer_selection_prefers_fused_head_over_depthwise_conv() -> None
     model = DepthwiseHeadedSegmenter()
     cands = _candidate_layers(model, None)
     assert model.high_classifier not in cands
+    assert model.scale not in cands
     assert cands.index(model.fused) < cands.index(model.dw)
 
     result = MaskGradCAM().explain(model, _batch(), 1, "img")
     assert result.metadata["target_layer"] == "fused"
     assert float(result.attribution.max()) > 0
+
+    # MaskGuidedGradCAM must also pick the fused spatial layer (not 1x1 scale gate),
+    # and both must work cleanly even inside an outer torch.no_grad() block.
+    with torch.no_grad():
+        guided = MaskGuidedGradCAM().explain(model, _batch(), 1, "img")
+    assert guided.metadata["target_layer"] == "fused"
+    assert float(guided.attribution.max()) > 0
 
 
 def test_box_attribution_explains_the_requested_detection_not_index_zero() -> None:
@@ -620,3 +628,115 @@ def test_model_randomisation_changes_the_map() -> None:
     assert not np.allclose(trained_map, randomised_map), (
         "a randomised model must not reproduce the trained model's explanation"
     )
+
+
+def test_attribution_grad_context_training_mode_and_edge_cases() -> None:
+    from vision_trust.methods.adversarial import fgsm_perturb, pgd_perturb
+    from vision_trust.methods.attribution import (
+        GradCAMAttribution,
+        IntegratedGradientsAttribution,
+        OcclusionAttribution,
+        SaliencyAttribution,
+    )
+    from vision_trust.methods.ood import odin_scores
+    from vision_trust.methods.transformer_attribution import (
+        AttentionRolloutAttribution,
+        TokenGradCAMAttribution,
+    )
+    from vision_trust.metrics.sanity import model_randomization_check
+
+    # 1. OcclusionAttribution covers bottom-right border pixels & averages overlaps.
+    class BottomRightNet(nn.Module):
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            v = inp[:, :, 15, 15].sum(dim=1)
+            return torch.stack([-v, v], dim=1)
+
+    occ = OcclusionAttribution(patch_size=8, stride=5).explain(
+        BottomRightNet().eval(), torch.ones(1, 3, 16, 16), torch.tensor([1]), ["s0"]
+    )[0]
+    assert float(occ.attribution.max()) > 0.0
+    assert float(occ.attribution[15, 15]) > 0.0
+
+    # 2. Gradient-based attribution, ODIN, and adversarial methods work inside
+    # torch.no_grad() and restore model.training == True afterwards.
+    cnn = nn.Sequential(
+        nn.Conv2d(3, 6, 3, padding=1),
+        nn.ReLU(),
+        nn.AdaptiveAvgPool2d(1),
+        nn.Flatten(),
+        nn.Linear(6, 3),
+    ).train()
+    x = torch.randn(2, 3, 16, 16)
+    y = torch.tensor([0, 1])
+    with torch.no_grad():
+        SaliencyAttribution().explain(cnn, x, y, ["a", "b"])
+        GradCAMAttribution("0").explain(cnn, x, y, ["a", "b"])
+        odin_scores(cnn, x, temperature=10.0, epsilon=0.01)
+        fgsm_perturb(cnn, x, y, epsilon=0.02)
+        pgd_perturb(cnn, x, y, epsilon=0.02, steps=2)
+    assert cnn.training is True
+
+    seg_train = SimpleSegmenter().train()
+    with torch.no_grad():
+        MaskGradCAM().explain(seg_train, _batch(), 1, "img")
+        MaskGuidedGradCAM().explain(seg_train, _batch(), 1, "img")
+    assert seg_train.training is True
+
+    # 3. TokenGradCAM works on frozen-parameter ViT inside torch.no_grad().
+    class FrozenTinyViT(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.patch = nn.Conv2d(3, 8, kernel_size=4, stride=4)
+            self.cls = nn.Parameter(torch.zeros(1, 1, 8))
+            self.norm1 = nn.LayerNorm(8)
+            self.attn1 = nn.MultiheadAttention(8, 2, batch_first=True)
+            self.norm2 = nn.LayerNorm(8)
+            self.attn2 = nn.MultiheadAttention(8, 2, batch_first=True)
+            self.head = nn.Linear(8, 3)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            t = self.patch(inp).flatten(2).transpose(1, 2)
+            t = torch.cat([self.cls.expand(inp.shape[0], -1, -1), t], dim=1)
+            t1, _ = self.attn1(self.norm1(t), self.norm1(t), self.norm1(t))
+            t = t + t1
+            t2, _ = self.attn2(self.norm2(t), self.norm2(t), self.norm2(t))
+            t = t + t2
+            return self.head(t[:, 0])
+
+    vit = FrozenTinyViT().train()
+    for p in vit.parameters():
+        p.requires_grad_(False)
+    with torch.no_grad():
+        tok_res = TokenGradCAMAttribution().explain(vit, x[:1], y[:1], ["v0"])[0]
+    assert tok_res.attribution.shape == (16, 16)
+    assert vit.training is True
+
+    # 4. Constant non-differentiable model returns finite zero map cleanly.
+    class ConstNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv2d(3, 4, 3, padding=1)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            _ = self.conv(inp)
+            return torch.ones(inp.shape[0], 3)
+
+    const_net = ConstNet().eval()
+    sal_c = SaliencyAttribution().explain(const_net, x[:1], y[:1], ["c0"])[0]
+    gc_c = GradCAMAttribution("conv").explain(const_net, x[:1], y[:1], ["c0"])[0]
+    assert float(sal_c.attribution.max()) == 0.0 and "warning" in sal_c.metadata
+    assert float(gc_c.attribution.max()) == 0.0 and "warning" in gc_c.metadata
+
+    # 5. model_randomization_check preserves global torch RNG state.
+    rng_net = nn.Sequential(nn.Flatten(), nn.Linear(3 * 8 * 8, 2)).eval()
+    torch.manual_seed(777)
+    expected = torch.rand(1).item()
+    torch.manual_seed(777)
+    _ = model_randomization_check(lambda _m: np.ones((4, 4)), rng_net, seed=42)
+    assert torch.rand(1).item() == expected
+
+    # 6. Constructor validation for IG steps and AttentionRollout discard_ratio.
+    with pytest.raises(ValueError, match="steps"):
+        IntegratedGradientsAttribution(steps=0)
+    with pytest.raises(ValueError, match="discard_ratio"):
+        AttentionRolloutAttribution(discard_ratio=1.0)

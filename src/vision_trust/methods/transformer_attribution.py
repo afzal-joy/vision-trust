@@ -132,38 +132,45 @@ class TokenGradCAMAttribution:
 
         from vision_trust.methods.attribution import AttributionResult
 
+        was_training = model.training
         model.eval()
-        layer_name = self.target_layer or _auto_token_layer(model)
-        module = dict(model.named_modules()).get(layer_name)
-        if module is None:
-            raise ValueError(f"Unknown target_layer: {layer_name!r}")
-
-        captured: dict[str, torch.Tensor] = {}
-
-        def fwd_hook(_m: nn.Module, _inp: Any, out: Any) -> Any:
-            tensor = out[0] if isinstance(out, (tuple, list)) else out
-            if not isinstance(tensor, torch.Tensor):
-                raise TypeError("Target token layer output must be a Tensor")
-            if tensor.requires_grad:
-                tensor.retain_grad()
-            captured["act"] = tensor
-            return out
-
-        handle = module.register_forward_hook(fwd_hook)
         try:
-            logits = _extract_logits(model(inputs))
-            scores = logits.gather(1, targets.view(-1, 1)).squeeze(1)
-            model.zero_grad(set_to_none=True)
-            scores.sum().backward()  # type: ignore[no-untyped-call]
-            act = captured.get("act")
-            if act is None or act.grad is None:
-                raise RuntimeError(
-                    f"No token activations/gradients captured on {layer_name!r}"
-                )
-            grad = act.grad.detach()
-            act_det = act.detach()
+            layer_name = self.target_layer or _auto_token_layer(model)
+            module = dict(model.named_modules()).get(layer_name)
+            if module is None:
+                raise ValueError(f"Unknown target_layer: {layer_name!r}")
+
+            captured: dict[str, torch.Tensor] = {}
+
+            def fwd_hook(_m: nn.Module, _inp: Any, out: Any) -> Any:
+                tensor = out[0] if isinstance(out, (tuple, list)) else out
+                if not isinstance(tensor, torch.Tensor):
+                    raise TypeError("Target token layer output must be a Tensor")
+                if tensor.requires_grad:
+                    tensor.retain_grad()
+                captured["act"] = tensor
+                return out
+
+            handle = module.register_forward_hook(fwd_hook)
+            try:
+                with torch.enable_grad():
+                    grad_inputs = inputs.detach().clone().requires_grad_(True)
+                    logits = _extract_logits(model(grad_inputs))
+                    scores = logits.gather(1, targets.view(-1, 1)).squeeze(1)
+                    model.zero_grad(set_to_none=True)
+                    scores.sum().backward()  # type: ignore[no-untyped-call]
+                act = captured.get("act")
+                if act is None or act.grad is None:
+                    raise RuntimeError(
+                        f"No token activations/gradients captured on {layer_name!r}"
+                    )
+                grad = act.grad.detach()
+                act_det = act.detach()
+            finally:
+                handle.remove()
         finally:
-            handle.remove()
+            if was_training:
+                model.train()
 
         spatial_act, gh, gw = _infer_grid_tokens(act_det)
         spatial_grad, _, _ = _infer_grid_tokens(grad)
@@ -199,8 +206,11 @@ class AttentionRolloutAttribution:
     def __init__(self, head_fusion: str = "mean", discard_ratio: float = 0.0) -> None:
         if head_fusion not in {"mean", "max", "min"}:
             raise ValueError("head_fusion must be one of 'mean', 'max', 'min'")
+        ratio = float(discard_ratio)
+        if not (0.0 <= ratio < 1.0):
+            raise ValueError("discard_ratio must be in [0.0, 1.0)")
         self.head_fusion = head_fusion
-        self.discard_ratio = float(discard_ratio)
+        self.discard_ratio = ratio
 
     def explain(
         self,
@@ -215,6 +225,7 @@ class AttentionRolloutAttribution:
 
         from vision_trust.methods.attribution import AttributionResult
 
+        was_training = model.training
         model.eval()
         attn_maps: list[torch.Tensor] = []
         qk_attn_maps: list[torch.Tensor] = []
@@ -344,6 +355,8 @@ class AttentionRolloutAttribution:
                         cfg._attn_implementation = prev_attn_impl
                 else:
                     cfg._attn_implementation = prev_attn_impl
+            if was_training:
+                model.train()
 
         if not attn_maps and out is not None:
             out_attns = (
@@ -403,12 +416,17 @@ class AttentionRolloutAttribution:
             rollout = torch.bmm(a_aug, rollout)
 
         # Determine whether CLS token exists: if (T - 1) is square, read CLS row!
-        drop = 0
+        drop: int | None = None
         for d_cand in (1, 0, 2, 4, 5):
             rem = seq_len - d_cand
             if rem > 0 and math.isqrt(rem) * math.isqrt(rem) == rem:
                 drop = d_cand
                 break
+        if drop is None:
+            raise ValueError(
+                f"Cannot reshape attention sequence length T={seq_len} "
+                "into a square patch grid"
+            )
         side = math.isqrt(seq_len - drop)
         if drop >= 1:
             patch_scores = rollout[:, 0, drop:]
@@ -443,6 +461,8 @@ class BatchedOcclusionAttribution:
         baseline: float = 0.0,
         batch_size: int = 32,
     ) -> None:
+        if patch_size <= 0 or stride <= 0:
+            raise ValueError("patch_size and stride must be > 0")
         self.patch_size = patch_size
         self.stride = stride
         self.baseline = baseline
@@ -459,6 +479,7 @@ class BatchedOcclusionAttribution:
 
         from vision_trust.methods.attribution import AttributionResult
 
+        was_training = model.training
         model.eval()
         _, _, height, width = inputs.shape
         ps = min(self.patch_size, height, width)
@@ -476,41 +497,45 @@ class BatchedOcclusionAttribution:
                 windows.append((y, y + ps, x, x + ps))
 
         results: list[AttributionResult] = []
-        with torch.no_grad():
-            base_logits = _extract_logits(model(inputs))
-            base_scores = base_logits.gather(1, targets.view(-1, 1)).squeeze(1)
+        try:
+            with torch.no_grad():
+                base_logits = _extract_logits(model(inputs))
+                base_scores = base_logits.gather(1, targets.view(-1, 1)).squeeze(1)
 
-            for i, sid in enumerate(sample_ids):
-                x_img = inputs[i : i + 1]
-                target_idx = int(targets[i].item())
-                base_val = float(base_scores[i].item())
-                heat = np.zeros((height, width), dtype=np.float32)
-                counts = np.zeros((height, width), dtype=np.float32)
+                for i, sid in enumerate(sample_ids):
+                    x_img = inputs[i : i + 1]
+                    target_idx = int(targets[i].item())
+                    base_val = float(base_scores[i].item())
+                    heat = np.zeros((height, width), dtype=np.float32)
+                    counts = np.zeros((height, width), dtype=np.float32)
 
-                for start in range(0, len(windows), self.batch_size):
-                    chunk = windows[start : start + self.batch_size]
-                    perturbed = x_img.repeat(len(chunk), 1, 1, 1)
-                    for k, (y1, y2, x1, x2) in enumerate(chunk):
-                        perturbed[k, :, y1:y2, x1:x2] = self.baseline
-                    logits = _extract_logits(model(perturbed))
-                    drops = base_val - logits[:, target_idx].detach().cpu().numpy()
-                    for (y1, y2, x1, x2), drop in zip(chunk, drops, strict=True):
-                        heat[y1:y2, x1:x2] += max(0.0, float(drop))
-                        counts[y1:y2, x1:x2] += 1.0
+                    for start in range(0, len(windows), self.batch_size):
+                        chunk = windows[start : start + self.batch_size]
+                        perturbed = x_img.repeat(len(chunk), 1, 1, 1)
+                        for k, (y1, y2, x1, x2) in enumerate(chunk):
+                            perturbed[k, :, y1:y2, x1:x2] = self.baseline
+                        logits = _extract_logits(model(perturbed))
+                        drops = base_val - logits[:, target_idx].detach().cpu().numpy()
+                        for (y1, y2, x1, x2), drop in zip(chunk, drops, strict=True):
+                            heat[y1:y2, x1:x2] += max(0.0, float(drop))
+                            counts[y1:y2, x1:x2] += 1.0
 
-                heat /= np.maximum(counts, 1.0)
-                hi = float(np.max(heat))
-                if hi > 0:
-                    heat = heat / hi
-                results.append(
-                    AttributionResult(
-                        sample_id=sid,
-                        method=self.name,
-                        target_class=target_idx,
-                        attribution=heat,
-                        metadata={"patch_size": ps, "stride": st},
+                    heat /= np.maximum(counts, 1.0)
+                    hi = float(np.max(heat))
+                    if hi > 0:
+                        heat = heat / hi
+                    results.append(
+                        AttributionResult(
+                            sample_id=sid,
+                            method=self.name,
+                            target_class=target_idx,
+                            attribution=heat,
+                            metadata={"patch_size": ps, "stride": st},
+                        )
                     )
-                )
+        finally:
+            if was_training:
+                model.train()
         return results
 
 

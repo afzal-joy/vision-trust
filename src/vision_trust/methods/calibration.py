@@ -137,8 +137,25 @@ class IsotonicCalibrator:
         self._y: np.ndarray | None = None
 
     def fit(self, probs: np.ndarray, targets: np.ndarray) -> None:
-        confidences = probs.max(axis=1)
-        correct = (probs.argmax(axis=1) == targets).astype(float)
+        probs_arr = np.asarray(probs, dtype=float)
+        targets_arr = np.asarray(targets, dtype=int).reshape(-1)
+        if probs_arr.ndim != 2 or probs_arr.shape[0] == 0 or probs_arr.shape[1] == 0:
+            raise ValueError(
+                f"probs must have non-empty shape [N, C], got {probs_arr.shape}"
+            )
+        if len(targets_arr) != probs_arr.shape[0]:
+            raise ValueError("probs and targets must have the same length")
+        if not np.all(np.isfinite(probs_arr)):
+            raise ValueError("probs must contain only finite values")
+        min_t = int(targets_arr.min())
+        max_t = int(targets_arr.max())
+        if min_t < 0 or max_t >= probs_arr.shape[1]:
+            raise ValueError(
+                f"targets must be valid class indices in [0, {probs_arr.shape[1] - 1}]"
+            )
+
+        confidences = probs_arr.max(axis=1)
+        correct = (probs_arr.argmax(axis=1) == targets_arr).astype(float)
 
         unique_x, inverse = np.unique(confidences, return_inverse=True)
         sums = np.zeros(len(unique_x))
@@ -147,27 +164,36 @@ class IsotonicCalibrator:
             sums[x_index] += correct[position]
             counts[x_index] += 1.0
 
-        # Pool-adjacent-violators over (weight, mean) blocks. Blocks are kept in
-        # a list so merges never desynchronise the x/y arrays.
+        # Pool-adjacent-violators over [x_lo, x_hi, sum, count] blocks so merged
+        # plateaus preserve both endpoints for piecewise-linear interpolation.
         blocks: list[list[float]] = [
-            [float(x), float(sum_), float(count)]
+            [float(x), float(x), float(sum_), float(count)]
             for x, sum_, count in zip(unique_x, sums, counts, strict=True)
         ]
         index = 0
         while index < len(blocks) - 1:
             left, right = blocks[index], blocks[index + 1]
-            left_mean = left[1] / max(left[2], 1.0)
-            right_mean = right[1] / max(right[2], 1.0)
+            left_mean = left[2] / max(left[3], 1.0)
+            right_mean = right[2] / max(right[3], 1.0)
             if left_mean <= right_mean + 1e-12:
                 index += 1
                 continue
-            merged = [left[0], left[1] + right[1], left[2] + right[2]]
+            merged = [left[0], right[1], left[2] + right[2], left[3] + right[3]]
             blocks[index] = merged
             del blocks[index + 1]
             index = max(index - 1, 0)
 
-        self._x = np.array([block[0] for block in blocks])
-        self._y = np.array([block[1] / max(block[2], 1.0) for block in blocks])
+        xs: list[float] = []
+        ys: list[float] = []
+        for x_lo, x_hi, block_sum, block_count in blocks:
+            y_val = block_sum / max(block_count, 1.0)
+            xs.append(x_lo)
+            ys.append(y_val)
+            if x_hi > x_lo:
+                xs.append(x_hi)
+                ys.append(y_val)
+        self._x = np.array(xs, dtype=float)
+        self._y = np.array(ys, dtype=float)
 
     def transform(self, probs: np.ndarray) -> np.ndarray:
         """Return probabilities whose top-label confidence follows the isotonic map.
@@ -179,6 +205,12 @@ class IsotonicCalibrator:
         if self._x is None or self._y is None:
             raise RuntimeError("IsotonicCalibrator must be fitted before transform")
         probs = np.asarray(probs, dtype=float)
+        if probs.ndim != 2 or probs.shape[1] == 0:
+            raise ValueError(f"probs must have shape [N, C], got {probs.shape}")
+        if not np.all(np.isfinite(probs)):
+            raise ValueError("probs must contain only finite values")
+        if probs.shape[0] == 0:
+            return np.empty_like(probs)
         confidences = probs.max(axis=1)
         calibrated = np.interp(confidences, self._x, self._y)
         # Keep the map inside a valid probability range.

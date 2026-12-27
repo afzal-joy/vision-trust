@@ -9,8 +9,13 @@ import numpy as np
 import pytest
 
 from vision_trust.core.types import DetectionInput, DetectionPrediction
-from vision_trust.metrics.calibration import compute_calibration_metrics
+from vision_trust.methods.calibration import IsotonicCalibrator
+from vision_trust.metrics.calibration import (
+    compute_calibration_metrics,
+    compute_classwise_ece,
+)
 from vision_trust.metrics.detection import compute_detection_metrics
+from vision_trust.metrics.detection_trust import DetectionScoreCalibrator
 from vision_trust.metrics.drift import (
     compute_confidence_drift,
     compute_embedding_drift,
@@ -22,7 +27,12 @@ from vision_trust.metrics.instance_segmentation import (
 from vision_trust.metrics.ood import compute_ood_metrics
 from vision_trust.metrics.sanity import spearman_rank_correlation
 from vision_trust.metrics.segmentation import compute_segmentation_metrics
-from vision_trust.metrics.uncertainty import mcnemar_test
+from vision_trust.metrics.uncertainty import (
+    mcnemar_test,
+    minimum_detectable_difference,
+    samples_needed,
+    wilson_interval,
+)
 
 
 def test_analytical_reference_parity_all_core_metrics() -> None:
@@ -119,9 +129,18 @@ def test_analytical_reference_parity_all_core_metrics() -> None:
     ed = compute_embedding_drift([[0.0, 0.0]], [[3.0, 4.0]])
     assert ed["frechet_distance"] == pytest.approx(25.0, abs=1e-12)
 
+    # 6. Classwise ECE (Kull et al. 2019) does not fold p_c and (1 - p_c)
+    p_bias = np.vstack([np.tile([0.8, 0.2], (50, 1)), np.tile([0.2, 0.8], (50, 1))])
+    y_bias = np.concatenate([np.zeros(30, dtype=int), np.ones(70, dtype=int)])
+    cw = compute_classwise_ece(p_bias, y_bias, n_bins=10)
+    assert cw[0] == pytest.approx(0.20, abs=1e-12)
+    assert cw[1] == pytest.approx(0.20, abs=1e-12)
+
 
 def test_optional_sklearn_scipy_parity() -> None:
+    sk_iso = pytest.importorskip("sklearn.isotonic")
     sk_metrics = pytest.importorskip("sklearn.metrics")
+    sp_opt = pytest.importorskip("scipy.optimize")
     sp_stats = pytest.importorskip("scipy.stats")
 
     rng = np.random.default_rng(7)
@@ -173,6 +192,90 @@ def test_optional_sklearn_scipy_parity() -> None:
         float(sp_stats.spearmanr(x1, x2).statistic), abs=1e-9
     )
 
+    # IsotonicCalibrator PAV plateau parity vs sklearn.isotonic.IsotonicRegression
+    p_iso = np.array([[0.55, 0.45], [0.80, 0.20], [0.90, 0.10]])
+    y_iso = np.array([0, 1, 0])
+    iso_vt = IsotonicCalibrator()
+    iso_vt.fit(p_iso, y_iso)
+    sk_ir = sk_iso.IsotonicRegression(out_of_bounds="clip").fit(
+        p_iso.max(axis=1), (p_iso.argmax(axis=1) == y_iso).astype(float)
+    )
+    assert iso_vt._x is not None and iso_vt._y is not None
+    assert float(np.interp(0.80, iso_vt._x, iso_vt._y)) == pytest.approx(
+        float(sk_ir.predict([0.80])[0]), abs=1e-12
+    )
+    iso_big = IsotonicCalibrator()
+    iso_big.fit(probs[:80], targets[:80])
+    sk_big = sk_iso.IsotonicRegression(out_of_bounds="clip").fit(
+        probs[:80].max(axis=1),
+        (probs[:80].argmax(axis=1) == targets[:80]).astype(float),
+    )
+    assert iso_big._x is not None and iso_big._y is not None
+    vt_big = np.interp(probs[80:].max(axis=1), iso_big._x, iso_big._y)
+    assert (
+        float(np.max(np.abs(vt_big - sk_big.predict(probs[80:].max(axis=1))))) < 1e-12
+    )
+
+    # Wilson interval & power analysis exact parity vs scipy.stats.norm.ppf
+    for level in (0.80, 0.90, 0.95, 0.99):
+        lo, hi = wilson_interval(7, 10, level=level)
+        z = float(sp_stats.norm.ppf((1.0 + level) / 2.0))
+        denom = 1.0 + z * z / 10.0
+        ctr = 0.7 + z * z / 20.0
+        margin = z * float(np.sqrt((0.7 * 0.3 + z * z / 40.0) / 10.0))
+        assert lo == pytest.approx(max(0.0, (ctr - margin) / denom), abs=1e-9)
+        assert hi == pytest.approx(min(1.0, (ctr + margin) / denom), abs=1e-9)
+
+    z_a = float(sp_stats.norm.ppf(0.975))
+    for pwr in (0.3, 0.5, 0.8):
+        z_b = float(sp_stats.norm.ppf(pwr))
+        ref_mdd = (z_a + z_b) * float(np.sqrt(2.0 * 0.5 * 0.5 / 100.0))
+        assert minimum_detectable_difference(0.5, 100, power=pwr) == pytest.approx(
+            ref_mdd, abs=1e-9
+        )
+        ref_n = int(np.ceil(2.0 * (z_a + z_b) ** 2 * 0.25 / (0.05**2)))
+        assert samples_needed(0.05, p=0.5, power=pwr) == ref_n
+
+    # DetectionScoreCalibrator convergence on extreme box scores vs BFGS
+    dp_ext = [
+        DetectionPrediction(
+            sample_id="0",
+            boxes=np.array(
+                [[0, 0, 10, 10], [20, 20, 30, 30], [40, 40, 50, 50], [60, 60, 70, 70]],
+                dtype=float,
+            ),
+            scores=np.array([0.99999, 0.99999, 0.00001, 0.99999], dtype=float),
+            labels=np.array([1, 1, 1, 1], dtype=int),
+        )
+    ]
+    gt_ext = [
+        DetectionInput(
+            sample_id="0",
+            image=None,
+            boxes=np.array([[0, 0, 10, 10], [20, 20, 30, 30]], dtype=float),
+            labels=np.array([1, 1], dtype=int),
+        )
+    ]
+    cal_det = DetectionScoreCalibrator()
+    a_vt, b_vt = cal_det.fit(dp_ext, gt_ext)
+    sc_arr = np.array([0.99999, 0.99999, 0.00001, 0.99999])
+    y_arr = np.array([1.0, 1.0, 0.0, 0.0])
+    x_logit = np.log(
+        np.clip(sc_arr, 1e-6, 1.0 - 1e-6) / (1.0 - np.clip(sc_arr, 1e-6, 1.0 - 1e-6))
+    )
+
+    def _platt_obj(params: np.ndarray) -> float:
+        z = np.clip(params[0] * x_logit + params[1], -40.0, 40.0)
+        return float(
+            np.mean(np.logaddexp(0.0, z) - y_arr * z)
+            + 0.5 * 1e-3 * ((params[0] - 1.0) ** 2 + params[1] ** 2)
+        )
+
+    opt_platt = sp_opt.minimize(_platt_obj, np.array([1.0, 0.0]), method="BFGS")
+    assert _platt_obj(np.array([a_vt, b_vt])) == pytest.approx(
+        float(opt_platt.fun), abs=1e-6
+    )
+
 
 def test_optional_torchmetrics_pycocotools_captum_parity() -> None:
     torchmetrics = pytest.importorskip("torchmetrics")
@@ -184,6 +287,7 @@ def test_optional_torchmetrics_pycocotools_captum_parity() -> None:
     from torch import nn
 
     from vision_trust.methods.attribution import (
+        GradCAMPlusPlusAttribution,
         IntegratedGradientsAttribution,
         SaliencyAttribution,
     )
@@ -223,14 +327,16 @@ def test_optional_torchmetrics_pycocotools_captum_parity() -> None:
         )
     assert vt_seg.miou == pytest.approx(float(tm_iou.compute()), abs=1e-5)
 
-    # pycocotools Box + Instance Mask AP parity
+    # pycocotools Box + Instance Mask AP parity (including overlapping same-class GTs)
     h, w = 48, 48
     gt_objs = [
         {"id": 1, "img": 0, "cat": 1, "box": [4, 4, 20, 24]},
-        {"id": 2, "img": 1, "cat": 2, "box": [10, 8, 40, 36]},
+        {"id": 2, "img": 0, "cat": 1, "box": [8, 4, 24, 24]},  # overlapping same-class
+        {"id": 3, "img": 1, "cat": 2, "box": [10, 8, 40, 36]},
     ]
     pred_objs = [
-        {"img": 0, "cat": 1, "score": 0.95, "box": [4, 5, 20, 24]},
+        {"img": 0, "cat": 1, "score": 0.95, "box": [4, 4, 20, 24]},
+        {"img": 0, "cat": 1, "score": 0.85, "box": [5, 4, 21, 24]},  # closer to GT1
         {"img": 1, "cat": 2, "score": 0.80, "box": [12, 8, 38, 34]},
     ]
 
@@ -363,3 +469,31 @@ def test_optional_torchmetrics_pycocotools_captum_parity() -> None:
         .numpy()
     )
     assert float(np.max(np.abs(vt_ig - cap_ig))) == pytest.approx(0.0, abs=1e-6)
+
+    # GradCAM++ Chattopadhyay et al. (2018) Eq. (19) exact parity
+    acts_cap: list[torch.Tensor] = []
+    grads_cap: list[torch.Tensor] = []
+    hook_h = cnn[0].register_forward_hook(
+        lambda _m, _i, o: (
+            (
+                acts_cap.append(o),
+                o.register_hook(lambda g: grads_cap.append(g)),
+            )
+            and None
+        )
+    )
+    x_g = x_in.clone().detach().requires_grad_(True)
+    cnn(x_g)[0, 1].backward()
+    hook_h.remove()
+    a_t, g_t = acts_cap[0].detach(), grads_cap[0].detach()
+    g2, g3 = g_t.pow(2), g_t.pow(3)
+    denom = 2.0 * g2 + a_t.sum(dim=(2, 3), keepdim=True) * g3
+    denom = torch.where(denom.abs() < 1e-8, torch.ones_like(denom), denom)
+    w_ref = ((g2 / denom) * torch.relu(g_t)).sum(dim=(2, 3), keepdim=True)
+    cam_ref = torch.relu((w_ref * a_t).sum(dim=1))[0].numpy()
+    span = float(cam_ref.max() - cam_ref.min())
+    cam_ref = (cam_ref - cam_ref.min()) / span if span > 0 else np.zeros_like(cam_ref)
+    vt_gcpp = GradCAMPlusPlusAttribution("0").explain(cnn, x_in, tgt, ["s0"])[0]
+    assert float(np.max(np.abs(vt_gcpp.attribution - cam_ref))) == pytest.approx(
+        0.0, abs=1e-6
+    )

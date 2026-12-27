@@ -72,7 +72,7 @@ runs:
       run: |
         EVAL_OUT=$(vision-trust evaluate --config "${{ inputs.config }}" --output-dir "${{ inputs.output-dir }}")
         printf '%s\n' "$EVAL_OUT"
-        RUN_DIR=$(printf '%s\n' "$EVAL_OUT" | awk '/^Run: / {print $2}' | tail -n 1)
+        RUN_DIR=$(printf '%s\n' "$EVAL_OUT" | sed -n 's/^Run: //p' | tail -n 1)
         REPORT_HTML="${RUN_DIR}/report.html"
         vision-trust report --run "${RUN_DIR}" --html "${REPORT_HTML}"
         echo "run_dir=${RUN_DIR}" >> "$GITHUB_OUTPUT"
@@ -146,13 +146,29 @@ runs:
           const fs = require('fs');
           const mdPath = '${{ steps.diff.outputs.markdown_path }}';
           if (!fs.existsSync(mdPath)) return;
-          const body = fs.readFileSync(mdPath, 'utf8');
-          await github.rest.issues.createComment({
+          const marker = '<!-- vision-trust-diff -->';
+          const body = `${marker}\n${fs.readFileSync(mdPath, 'utf8')}`;
+          const { data: comments } = await github.rest.issues.listComments({
             issue_number: context.issue.number,
             owner: context.repo.owner,
             repo: context.repo.repo,
-            body
           });
+          const existing = comments.find((c) => c.body && c.body.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              comment_id: existing.id,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body,
+            });
+          }
 
     - name: Enforce CI gate verdict
       shell: bash

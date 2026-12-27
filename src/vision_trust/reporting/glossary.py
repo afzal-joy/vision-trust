@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 TAB_GUIDES: dict[str, dict[str, str]] = {
@@ -1021,6 +1022,91 @@ METRIC_GUIDE: dict[str, dict[str, str]] = {
             "all-background images."
         ),
     },
+    "score_threshold": {
+        "label": "Score Cutoff Threshold",
+        "direction": "info",
+        "plain": (
+            "Minimum box confidence required to retain a prediction for evaluation."
+        ),
+    },
+    "precision": {
+        "label": "Precision",
+        "direction": "higher",
+        "plain": (
+            "Share of kept detections that truly match a labeled ground-truth object."
+        ),
+    },
+    "recall": {
+        "label": "Recall",
+        "direction": "higher",
+        "plain": (
+            "Share of ground-truth objects successfully found at the active threshold."
+        ),
+    },
+    "f1": {
+        "label": "F1 Score",
+        "direction": "higher",
+        "plain": (
+            "Harmonic balance of Precision and Recall "
+            "(1.00 = no misses, no false boxes)."
+        ),
+    },
+    "fp_per_image": {
+        "label": "FP Per Image",
+        "direction": "lower",
+        "plain": (
+            "Average spurious detections drawn per image at the active threshold."
+        ),
+    },
+    "n_kept": {
+        "label": "Kept Predictions",
+        "direction": "info",
+        "plain": "Total detections kept above the active confidence threshold.",
+    },
+    "n_total_predictions": {
+        "label": "Total Raw Predictions",
+        "direction": "info",
+        "plain": "Total candidate detections emitted before confidence thresholding.",
+    },
+    "n_ground_truth": {
+        "label": "Ground-Truth Objects",
+        "direction": "info",
+        "plain": "Total labeled ground-truth objects across the evaluated images.",
+    },
+    "selective_accuracy": {
+        "label": "Selective Accuracy",
+        "direction": "higher",
+        "plain": (
+            "Accuracy strictly on samples accepted above the abstention threshold."
+        ),
+    },
+    "selective_pixel_accuracy": {
+        "label": "Selective Pixel Accuracy",
+        "direction": "higher",
+        "plain": (
+            "Pixel accuracy strictly on confident non-abstained segmentation pixels."
+        ),
+    },
+    "has_boundaries": {
+        "label": "Boundaries Present",
+        "direction": "info",
+        "plain": (
+            "Whether evaluated masks contain class borders needed to score edge IoU."
+        ),
+    },
+    "brightness": {
+        "label": "Brightness Stability",
+        "direction": "higher",
+        "plain": "Prediction agreement rate under mild exposure and brightness shifts.",
+    },
+    "n": {
+        "label": "Sample Count (n)",
+        "direction": "info",
+        "plain": (
+            "Number of samples evaluated in this split or slice "
+            "(n >= 30 avoids wide intervals)."
+        ),
+    },
 }
 
 
@@ -1055,15 +1141,22 @@ _TITLE_ACRONYMS = {
     "vit": "ViT",
     "hf": "HF",
     "onnx": "ONNX",
+    "cam": "CAM",
+    "rise": "RISE",
+    "f1": "F1",
 }
 
 
 def format_title(name: str) -> str:
     """Format an identifier or filename stem with technical acronym casing."""
     cleaned = name.strip()
-    for ext in (".png", ".jpg", ".jpeg", ".svg"):
-        if cleaned.lower().endswith(ext):
-            cleaned = cleaned[: -len(ext)]
+    cleaned = re.sub(r"\.(png|jpe?g|svg)(?=$|[_\s-])", "", cleaned, flags=re.IGNORECASE)
+    for prefix, replacement in (
+        ("box_attribution_box_", "box_attribution_"),
+        ("mask_attribution_mask_", "mask_attribution_"),
+    ):
+        if cleaned.lower().startswith(prefix):
+            cleaned = replacement + cleaned[len(prefix) :]
             break
     words = cleaned.replace("_", " ").strip().split()
     tokens = [_TITLE_ACRONYMS.get(w.lower(), w.title()) for w in words]

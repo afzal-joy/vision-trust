@@ -715,5 +715,122 @@ def test_html_failure_gallery_pairs_heatmaps_and_renders_empty_targets(
     assert "failure-grid has-paired" in html_text
     assert "fc-pair" in html_text
     assert "What failed" in html_text
-    assert "Why (Box Grad Cam)" in html_text
+    assert "Why (Box Grad CAM)" in html_text
     assert "Empty-Target Edge Case (Background-Only Images)" in html_text
+
+
+def test_html_detection_abstention_risk_and_ui_polish(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from vision_trust.reporting.artifacts import _SEGMENT_PALETTE
+    from vision_trust.reporting.glossary import METRIC_GUIDE
+    from vision_trust.reporting.report import _pretty_title, _render_kpi_strip
+
+    # 1. Distinct high-contrast colors for first two instance masks in palette
+    c1 = np.array(_SEGMENT_PALETTE[1], dtype=float)
+    c2 = np.array(_SEGMENT_PALETTE[2], dtype=float)
+    assert float(np.linalg.norm(c1 - c2)) > 150.0
+
+    # 2. _pretty_title strips embedded extensions & collapses redundant prefixes
+    assert (
+        _pretty_title("box_attribution_box_grad_cam_FudanPed00001.png_box_0")
+        == "Box Attribution Grad CAM Fudanped00001 Box 0"
+    )
+
+    # 3. KPI strip hints do not clip mid-parenthetical
+    kpi_html = _render_kpi_strip({"map": 0.824, "d_ece": 0.12, "auroc": 0.91})
+    assert "(1.00 =..." not in kpi_html
+    assert "(1.00 = exact boxes)." in kpi_html
+
+    # 4. All 13 secondary metrics have plain-English glossary definitions
+    for key in (
+        "score_threshold",
+        "precision",
+        "recall",
+        "f1",
+        "fp_per_image",
+        "n_kept",
+        "n_total_predictions",
+        "n_ground_truth",
+        "selective_accuracy",
+        "selective_pixel_accuracy",
+        "has_boundaries",
+        "brightness",
+        "n",
+    ):
+        assert key in METRIC_GUIDE
+
+    # 5. HTML report: detection abstention risk = 1 - precision, black-box layer label,
+    # perfect failure card label, and deduplicated robustness drop row.
+    img_rel = "artifacts/failures/ok.png"
+    (tmp_path / "artifacts" / "failures").mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (32, 32), (20, 40, 60)).save(tmp_path / img_rel)
+
+    report = TrustReport(
+        manifest=RunManifest(
+            run_id="r_polish",
+            created_at="now",
+            task=TaskType.DETECTION,
+        ),
+        summary_data={"map": 0.85},
+        sections={
+            "abstention": {
+                "threshold": 0.5,
+                "precision": 2.0 / 3.0,
+                "coverage": 0.75,
+                "curve": [
+                    {
+                        "threshold": 0.5,
+                        "coverage": 0.75,
+                        "precision": 2.0 / 3.0,
+                        "n_kept": 3,
+                    },
+                    {
+                        "threshold": 0.9,
+                        "coverage": 0.0,
+                        "precision": 0.0,
+                        "n_kept": 0,
+                    },
+                ],
+            },
+            "robustness": {
+                "clean_metric": 0.85,
+                "mean_corrupted_metric": 0.75,
+                "absolute_drop": 0.10,
+                "relative_drop": 0.10,
+                "relative_drop_ratio": 0.10 / 0.85,
+            },
+            "attribution": {
+                "records": [
+                    {
+                        "sample_id": "ok.png",
+                        "method": "d_rise",
+                        "region_id": "box:0",
+                        "energy_in_box": 0.75,
+                        "pointing_game_hit": True,
+                    }
+                ]
+            },
+            "slices": {
+                "task": "detection",
+                "failure_gallery": [
+                    {
+                        "sample_id": "ok.png",
+                        "tp": 2,
+                        "fp": 0,
+                        "fn": 0,
+                        "f1": 1.0,
+                        "image_path": img_rel,
+                    }
+                ],
+            },
+        },
+    )
+    html_out = report.to_html(base_dir=tmp_path)
+    assert "0.3333" in html_out  # 1 - 2/3 false-discovery risk on detection curve
+    assert "— (black-box)" in html_out
+    assert "Prediction overlay (no errors)" in html_out
+    # Duplicate relative_drop row hidden in robustness table (only glossary keeps key)
+    rob_chunk = html_out.split("data-section='robustness'")[1].split("</section>")[0]
+    assert "absolute_drop" in rob_chunk
+    assert "<code>relative_drop</code>" not in rob_chunk

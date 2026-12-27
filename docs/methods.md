@@ -1,7 +1,11 @@
 # Methods reference
 
-Every method registered in `vision-trust` with its definition, reference, and cost.
-`vision-trust components list` prints the same information from the live registry.
+Every method available in `vision-trust` with its definition, reference, and cost.
+`vision-trust components list` prints all registered adapters, attribution,
+calibration, and feature-based OOD components from the live registry (lightweight
+logit/probability OOD scorers such as `msp`, `energy`, `max_logit`, `entropy`,
+`feature_norm`, and `odin` are built directly into the evaluators and
+`vision_trust.metrics.ood` / `vision_trust.methods.ood`).
 
 Cost is a coarse planning class — `cheap` (one forward/backward), `moderate`
 (a few passes), `expensive` (many passes / quadratic in image area). It is not a
@@ -30,9 +34,12 @@ runtime:
 | `guided_backprop` | cheap | Backprop that keeps only positive gradients into positive activations | Springenberg et al., *Striving for Simplicity* (2015) |
 | `grad_cam` | cheap | Gradient-weighted channel sum, ReLU'd and normalised | Selvaraju et al., *Grad-CAM* (2017) |
 | `grad_cam_pp` | moderate | Pixel-wise weights from higher-order gradients | Chattopadhyay et al., *Grad-CAM++* (2018) |
-| `integrated_gradients` | moderate | Path integral of gradients from a baseline, times input delta | Sundararajan et al., *Axiomatic Attribution* (2017) |
+| `integrated_gradients` | moderate | Path integral of gradients from a baseline, times input delta (`16` steps in evaluator runner; `32` standalone default) | Sundararajan et al., *Axiomatic Attribution* (2017) |
 | `occlusion` | expensive | Sliding grey patch; score drop where the patch sits | Zeiler & Fergus, *Visualizing and Understanding CNNs* (2014) |
+| `batched_occlusion` | moderate | Batched sliding-patch occlusion sensitivity for CNNs and ViTs | Zeiler & Fergus (2014) |
 | `score_cam` | expensive | Each activation channel masks the input; resulting score is its weight; no gradients | Wang et al., *Score-CAM* (2020) |
+| `token_grad_cam` | cheap | Gradient × activation CAM over Vision Transformer / Swin spatial token grids | ViT/Swin token-grid Grad-CAM |
+| `attention_rollout` | cheap | Multi-layer attention flow rolled out from input patches to the CLS token | Abnar & Zuidema, *Quantifying Attention Flow in Transformers* (ACL 2020) |
 
 ### Behaviour notes that matter
 
@@ -53,10 +60,12 @@ and their own contract.
 
 | Method | Task | Cost | Definition |
 |---|---|:--:|---|
-| `box_grad_cam` | detection | moderate | Grad-CAM of one detection's score; explains *that box* |
-| `box_occlusion` | detection | expensive | Patch occlusion of one detection's score; model-agnostic |
-| `mask_grad_cam` | segmentation | moderate | Grad-CAM of a class region's summed logits |
-| `mask_occlusion` | segmentation | expensive | Patch occlusion of a class region's summed logits |
+| `box_grad_cam` | detection | moderate | Spatial HiResCAM / Grad-CAM of one detection's score (detection default) |
+| `box_occlusion` | detection | expensive | Patch occlusion (`32px` default patch) of one detection's score; model-agnostic |
+| `d_rise` | detection | expensive | Randomized input masking (`D-RISE`) for any black-box `DetectorAdapter` (Petsiuk et al., CVPR 2021) |
+| `mask_guided_grad_cam` | segmentation | moderate | Seg-Grad-CAM multiplied by guided backprop over the mean class logit inside the predicted region |
+| `mask_grad_cam` | segmentation | moderate | Spatial Grad-CAM of the mean class logit inside the predicted region |
+| `mask_occlusion` | segmentation | expensive | Patch occlusion (`32px` default patch) of the mean class probability inside the predicted region |
 
 **What "region" means.** For detection the region is a box index in the model's
 output — you explain the third detection, not "class 3". For segmentation it is a
@@ -86,8 +95,8 @@ map scores ~0.08, so anything well above that is genuine signal.
 | random noise (control) | 0.080 | 0.100 | chance |
 | `mask_grad_cam` | 0.439 | 0.503 | coarse: comes from a 28x28 feature map |
 | `mask_guided_grad_cam` (default) | **0.582** | — | CAM x guided backprop, smoothed r=2 |
-| `box_grad_cam` | 0.29 in-box | — | vs 0.25 chance; does not localise |
-| `box_occlusion` (64px) | 0.62 in-box | — | detection default |
+| `box_grad_cam` (default) | 0.69–0.93 in-box | — | spatial HiResCAM over FPN/backbone features |
+| `box_occlusion` (`32px` default) | 0.62 in-box | — | black-box occlusion fallback |
 | model's own probability map | 0.734 | 0.918 | reference upper bound |
 
 Two things worth knowing before you read these maps:
@@ -143,6 +152,7 @@ correlation means the method may not depend on the learned weights. See
 |---|:--:|---|---|
 | `temperature_scaling` | cheap | Single temperature fitted by NLL on a held-out split | Guo et al., *On Calibration of Modern Neural Networks* (2017) |
 | `isotonic` | cheap | Monotone piecewise-constant map from confidence to accuracy | Zadrozny & Elkan, *Transforming Classifier Scores* (2002) |
+| `conformal` | cheap | Distribution-free split conformal prediction sets (`lac` and `aps`) with finite-sample coverage | Angelopoulos & Bates (2021); Romano et al. (2020) |
 
 ### Metrics
 
@@ -178,16 +188,20 @@ AUROC, AUPR, and FPR@95TPR are computed on the negated score.
 | `msp` | cheap | Maximum softmax probability | Hendrycks & Gimpel (2017) |
 | `energy` | cheap | Negative log-sum-exp of logits (returned negated) | Liu et al., *Energy-based OOD Detection* (2020) |
 | `max_logit` | cheap | Largest raw logit, no softmax squashing | Hendrycks & Gimpel (2017) |
+| `entropy` | cheap | Negated predictive Shannon entropy (pixel-level for segmentation OOD) | Standard uncertainty baseline |
 | `mahalanobis` | moderate | Distance to class-conditional Gaussians fitted on ID features | Lee et al. (2018) |
 | `knn` | cheap | Negative mean distance to the k nearest ID feature vectors | Sun et al., *Deep Nearest Neighbors* (2022) |
-| `odin` | moderate | Temperature-scaled (and optionally input-perturbed) max score | Liang et al. (2018) |
+| `odin` | moderate | Input-gradient perturbation + temperature-scaled max softmax | Liang et al. (2018) |
 | `feature_norm` | cheap | Positive feature L2 norm (higher = more ID-like) | Lee et al. (2018) baselines |
 
 ### Behaviour notes
 
-- **`mahalanobis`, `knn`, `feature_norm`, `odin`-with-gradient need embeddings**
-  (an `embedding_hook` on the adapter). Without them the report records a
-  `skipped` entry with the reason, never a fabricated score.
+- **`mahalanobis`, `knn`, and `feature_norm` need embeddings** (an `embedding_hook`
+  on the adapter). Without them the report records a `skipped` entry with the
+  reason, never a fabricated score.
+- **`odin` requires a differentiable PyTorch model** (input-gradient perturbation)
+  rather than `embedding_hook`; when only logits are available, `odin_preprocess()`
+  provides the temperature-scaled fallback.
 - **`knn` needs a feature bank fitted on ID data** and is non-parametric, so it
   makes no Gaussian assumption. It is cheap at query time but stores the bank.
 

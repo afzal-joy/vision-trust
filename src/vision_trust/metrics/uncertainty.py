@@ -19,6 +19,7 @@ Design notes:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -98,9 +99,6 @@ def wilson_interval(
 
 def _z_for_level(level: float) -> float:
     """Two-sided normal quantile for a confidence level."""
-    table = {0.80: 1.2816, 0.90: 1.6449, 0.95: 1.9600, 0.98: 2.3263, 0.99: 2.5758}
-    if level in table:
-        return table[level]
     if not 0.0 < level < 1.0:
         raise ValueError("level must be between 0 and 1")
     return _inverse_normal((1.0 + level) / 2.0)
@@ -149,15 +147,8 @@ def _normal_cdf(x: float) -> float:
 
 
 def _erf(x: float) -> float:
-    """Abramowitz & Stegun 7.1.26 erf approximation (max error ~1.5e-7)."""
-    sign = -1.0 if x < 0 else 1.0
-    x = abs(x)
-    t = 1.0 / (1.0 + 0.3275911 * x)
-    poly = t * (
-        0.254829592
-        + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))
-    )
-    return float(sign * (1.0 - poly * np.exp(-x * x)))
+    """Exact standard-library error function."""
+    return math.erf(x)
 
 
 def proportion_estimate(
@@ -208,6 +199,8 @@ def bootstrap_estimate(
     """
     if n_resamples <= 0:
         raise ValueError("n_resamples must be > 0")
+    if not 0.0 < level < 1.0:
+        raise ValueError("level must be between 0 and 1")
     array = np.asarray(samples)
     n = len(array)
     if n == 0:
@@ -285,6 +278,10 @@ def paired_bootstrap_test(
     sample ordering. The bootstrap resamples *sample indices*, so pairing is
     preserved, which is what makes the comparison valid.
     """
+    if n_resamples <= 0:
+        raise ValueError("n_resamples must be > 0")
+    if not 0.0 < level < 1.0:
+        raise ValueError("level must be between 0 and 1")
     a = np.asarray(correct_a, dtype=float)
     b = np.asarray(correct_b, dtype=float)
     if a.shape != b.shape:
@@ -295,6 +292,8 @@ def paired_bootstrap_test(
     n = len(a)
     if n == 0:
         raise ValueError("arrays must not be empty")
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        raise ValueError("arrays must contain only finite values")
 
     observed_diff = float(b.mean() - a.mean())
     rng = np.random.default_rng(seed)
@@ -339,6 +338,8 @@ def mcnemar_test(
     Counts the discordant pairs (a right/b wrong, a wrong/b right) and tests
     whether they are symmetric. Uses the exact binomial form for small counts.
     """
+    if not 0.0 < level < 1.0:
+        raise ValueError("level must be between 0 and 1")
     a = np.asarray(correct_a, dtype=bool)
     b = np.asarray(correct_b, dtype=bool)
     if a.shape != b.shape:
@@ -401,10 +402,14 @@ def minimum_detectable_difference(
     Rough normal-approximation planning figure used for the docs table. Returns
     None when n is too small for the approximation to mean anything.
     """
+    if not 0.0 < power < 1.0:
+        raise ValueError("power must be between 0 and 1")
     if n <= 0 or not 0.0 < p < 1.0:
         return None
     z_alpha = _z_for_level(level)
-    z_power = _z_for_level(power * 2 - 1) if power > 0.5 else 0.8416
+    z_power = _inverse_normal(power)
+    if z_alpha + z_power <= 0.0:
+        return None
     se = np.sqrt(2.0 * p * (1.0 - p) / n)
     return float((z_alpha + z_power) * se)
 
@@ -416,9 +421,13 @@ def samples_needed(
     power: float = 0.8,
 ) -> int | None:
     """Approximate samples needed to detect a proportion difference `delta`."""
+    if not 0.0 < power < 1.0:
+        raise ValueError("power must be between 0 and 1")
     if delta <= 0 or not 0.0 < p < 1.0:
         return None
     z_alpha = _z_for_level(level)
-    z_power = _z_for_level(power * 2 - 1) if power > 0.5 else 0.8416
+    z_power = _inverse_normal(power)
+    if z_alpha + z_power <= 0.0:
+        return None
     n = 2.0 * (z_alpha + z_power) ** 2 * p * (1.0 - p) / (delta * delta)
     return int(np.ceil(n))

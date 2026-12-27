@@ -263,7 +263,7 @@ class TrustEvaluator:
 
             # Calibration
             cal_methods = set(cfg.suite.calibration)
-            if (not cal_methods or cal_methods) and len(eval_idx) > 0:
+            if len(eval_idx) > 0:
                 eval_probs = probs[eval_idx]
                 eval_targets = targets[eval_idx]
                 cal = compute_calibration_metrics(

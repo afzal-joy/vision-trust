@@ -76,6 +76,10 @@ def _match_boxes_greedy(
         p_boxes = np.asarray(pred.boxes, dtype=float).reshape(-1, 4)
         p_scores = np.asarray(pred.scores, dtype=float).reshape(-1)
         p_labels = np.asarray(pred.labels, dtype=int).reshape(-1)
+        if not np.all(np.isfinite(p_scores)):
+            raise ValueError("prediction scores must contain only finite values")
+        if not np.all(np.isfinite(p_boxes)):
+            raise ValueError("prediction boxes must contain only finite values")
 
         keep = p_scores >= score_threshold
         p_boxes, p_scores, p_labels = p_boxes[keep], p_scores[keep], p_labels[keep]
@@ -206,6 +210,7 @@ class DetectionScoreCalibrator:
         lr: float = 0.1,
     ) -> tuple[float, float]:
         """Fit logistic scaling parameters on (box_score, is_tp) pairs."""
+        del lr  # Retained for API compatibility.
         scores, is_tp, _ = _match_boxes_greedy(
             predictions, ground_truths, iou_threshold=iou_threshold
         )
@@ -218,14 +223,48 @@ class DetectionScoreCalibrator:
         y = is_tp
         a, b = 1.0, 0.0
         reg = 1e-3
-        for _ in range(max_iter):
+
+        def _objective(scale_val: float, bias_val: float) -> float:
+            z = np.clip(scale_val * x + bias_val, -40.0, 40.0)
+            nll = float(np.mean(np.logaddexp(0.0, z) - y * z))
+            return nll + 0.5 * reg * ((scale_val - 1.0) ** 2 + bias_val**2)
+
+        # Damped 2x2 Newton-Raphson with Armijo backtracking on the strictly
+        # convex L2-regularized logistic loss.
+        for _ in range(max(1, max_iter)):
             p = self._sigmoid(a * x + b)
             err = p - y
             grad_a = float(np.mean(err * x)) + reg * (a - 1.0)
             grad_b = float(np.mean(err)) + reg * b
-            a -= lr * grad_a
-            b -= lr * grad_b
-            if abs(grad_a) < 1e-6 and abs(grad_b) < 1e-6:
+            if max(abs(grad_a), abs(grad_b)) < 1e-10:
+                break
+            w = p * (1.0 - p)
+            h_aa = float(np.mean(w * x * x)) + reg
+            h_ab = float(np.mean(w * x))
+            h_bb = float(np.mean(w)) + reg
+            det = h_aa * h_bb - h_ab * h_ab
+            if det <= 1e-18:
+                da, db = grad_a, grad_b
+            else:
+                da = (h_bb * grad_a - h_ab * grad_b) / det
+                db = (-h_ab * grad_a + h_aa * grad_b) / det
+            cur_loss = _objective(a, b)
+            slope = grad_a * da + grad_b * db
+            if slope <= 0.0:
+                da, db = grad_a, grad_b
+                slope = grad_a * da + grad_b * db
+            step = 1.0
+            for _ in range(25):
+                cand_a = a - step * da
+                cand_b = b - step * db
+                if _objective(cand_a, cand_b) <= cur_loss - 1e-4 * step * slope:
+                    a, b = cand_a, cand_b
+                    break
+                step *= 0.5
+            else:
+                a -= step * da
+                b -= step * db
+            if max(abs(step * da), abs(step * db)) < 1e-12:
                 break
         self.scale = float(a)
         self.bias = float(b)

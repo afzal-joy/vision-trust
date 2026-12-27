@@ -487,11 +487,12 @@ def compute_detection_slices(
             if max_iou >= iou_threshold:
                 counts["cls"] += 1
                 blamed[best_gt] = True
+            elif len(same_cls) > 0 and float(ious[same_cls].max()) >= background_iou:
+                best_same = int(same_cls[int(np.argmax(ious[same_cls]))])
+                counts["loc"] += 1
+                blamed[best_same] = True
             elif max_iou >= background_iou:
-                if int(gt_l[best_gt]) == p_cls:
-                    counts["loc"] += 1
-                else:
-                    counts["both"] += 1
+                counts["both"] += 1
                 blamed[best_gt] = True
             else:
                 counts["bkg"] += 1

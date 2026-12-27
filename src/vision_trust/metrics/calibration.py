@@ -39,6 +39,7 @@ def _validate_probs_targets(
         raise ValueError("probs must contain only finite values")
     if np.any(probs_arr < -1e-6) or np.any(probs_arr > 1.0 + 1e-6):
         raise ValueError("probs values must be in [0, 1]")
+    probs_arr = np.clip(probs_arr, 0.0, 1.0)
     if not np.allclose(probs_arr.sum(axis=1), 1.0, atol=1e-3):
         raise ValueError("probs rows must sum to 1.0")
     min_t = int(targets_arr.min())
@@ -163,15 +164,33 @@ def compute_classwise_ece(
     """Class-wise ECE: one-vs-rest calibration error for every class.
 
     Reference: Kull et al., "Beyond Temperature Scaling" (2019).
+    Bins each class probability p_c directly over [0, 1] rather than folding
+    p_c and (1 - p_c) via top-label confidence.
     """
     probs, targets = _validate_probs_targets(probs, targets)
+    if n_bins <= 0:
+        raise ValueError("n_bins must be > 0")
+    n = len(probs)
+    bin_boundaries = np.linspace(0.0, 1.0, n_bins + 1)
     results: dict[int, float] = {}
     for cls in range(probs.shape[1]):
-        class_probs = np.stack([1.0 - probs[:, cls], probs[:, cls]], axis=1)
-        class_targets = (targets == cls).astype(int)
-        results[cls] = compute_calibration_metrics(
-            class_probs, class_targets, n_bins=n_bins
-        ).ece
+        class_probs = probs[:, cls]
+        class_targets = (targets == cls).astype(float)
+        ece_cls = 0.0
+        for i in range(n_bins):
+            lower = bin_boundaries[i]
+            upper = bin_boundaries[i + 1]
+            if i == n_bins - 1:
+                mask = (class_probs >= lower) & (class_probs <= upper)
+            else:
+                mask = (class_probs >= lower) & (class_probs < upper)
+            count = int(mask.sum())
+            if count == 0:
+                continue
+            bin_conf = float(class_probs[mask].mean())
+            bin_freq = float(class_targets[mask].mean())
+            ece_cls += (count / n) * abs(bin_freq - bin_conf)
+        results[cls] = float(ece_cls)
     return results
 
 

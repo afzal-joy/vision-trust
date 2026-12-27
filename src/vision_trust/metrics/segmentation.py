@@ -98,7 +98,12 @@ def compute_segmentation_metrics(
             union[cls_id] = union.get(cls_id, 0) + (p_area + g_area - inter)
 
     if total == 0:
-        return SegmentationMetrics(miou=0.0, dice=0.0, pixel_accuracy=0.0)
+        return SegmentationMetrics(
+            miou=0.0,
+            dice=0.0,
+            pixel_accuracy=0.0,
+            n_images=len(predictions),
+        )
 
     per_class_iou: dict[int, float] = {}
     per_class_dice: dict[int, float] = {}

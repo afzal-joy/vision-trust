@@ -26,10 +26,14 @@ def fit_mahalanobis(
     the scaled identity (Lee et al. 2018), which remains well-conditioned even
     when per-class sample counts are smaller than the embedding dimension.
     """
-    if embeddings.ndim != 2:
-        raise ValueError("embeddings must have shape [N, D]")
+    embeddings = np.asarray(embeddings, dtype=float)
+    labels = np.asarray(labels)
+    if embeddings.ndim != 2 or embeddings.shape[1] == 0:
+        raise ValueError("embeddings must have shape [N, D] with D > 0")
     if len(embeddings) != len(labels):
         raise ValueError("embeddings and labels must have the same length")
+    if not np.all(np.isfinite(embeddings)):
+        raise ValueError("embeddings must contain only finite values")
     if not 0.0 <= shrinkage <= 1.0:
         raise ValueError("shrinkage must be in [0, 1]")
 
@@ -69,6 +73,13 @@ def mahalanobis_scores(
     embeddings: np.ndarray, states: dict[int, MahalanobisState]
 ) -> np.ndarray:
     """Return ID-likeness scores (higher means more ID-like)."""
+    embeddings = np.asarray(embeddings, dtype=float)
+    if embeddings.ndim != 2:
+        raise ValueError(f"embeddings must be [N, D], got {embeddings.shape}")
+    if not np.all(np.isfinite(embeddings)):
+        raise ValueError("embeddings must contain only finite values")
+    if not states:
+        raise ValueError("states must not be empty")
     scores = []
     for emb in embeddings:
         dists = []
@@ -88,8 +99,10 @@ def max_logit_scores(logits: np.ndarray) -> np.ndarray:
     because it does not squash through softmax.
     """
     logits = np.asarray(logits, dtype=float)
-    if logits.ndim != 2:
-        raise ValueError(f"logits must be [N, C], got {logits.shape}")
+    if logits.ndim != 2 or logits.shape[1] == 0:
+        raise ValueError(f"logits must be [N, C] with C > 0, got {logits.shape}")
+    if not np.all(np.isfinite(logits)):
+        raise ValueError("logits must contain only finite values")
     return np.asarray(logits.max(axis=1), dtype=float)
 
 
@@ -101,8 +114,12 @@ def feature_norm_scores(embeddings: np.ndarray) -> np.ndarray:
     L2 norm measures ID-likeness directly.
     """
     embeddings = np.asarray(embeddings, dtype=float)
-    if embeddings.ndim != 2:
-        raise ValueError(f"embeddings must be [N, D], got {embeddings.shape}")
+    if embeddings.ndim != 2 or embeddings.shape[1] == 0:
+        raise ValueError(
+            f"embeddings must be [N, D] with D > 0, got {embeddings.shape}"
+        )
+    if not np.all(np.isfinite(embeddings)):
+        raise ValueError("embeddings must contain only finite values")
     norms: np.ndarray = np.linalg.norm(embeddings, axis=1)
     return norms
 
@@ -114,11 +131,12 @@ def _l2_normalize(embeddings: np.ndarray) -> np.ndarray:
 
 
 class KNNDetector:
-    """KNN distance OOD detector using an L2-normalized ID feature bank.
+    """KNN distance OOD detector over an ID feature bank.
 
     Reference: Sun et al., "Out-of-Distribution Detection with Deep Nearest
-    Neighbors" (2022). Distances are non-parametric on normalized features, so no
-    Gaussian assumption is needed.
+    Neighbors" (2022). Set ``normalize=True`` to compute distances on
+    L2-normalized embeddings; defaults to ``normalize=False`` (raw Euclidean
+    feature space).
     """
 
     name = "knn"
@@ -133,10 +151,14 @@ class KNNDetector:
 
     def fit(self, embeddings: np.ndarray) -> None:
         embeddings = np.asarray(embeddings, dtype=float)
-        if embeddings.ndim != 2:
-            raise ValueError(f"embeddings must be [N, D], got {embeddings.shape}")
+        if embeddings.ndim != 2 or embeddings.shape[1] == 0:
+            raise ValueError(
+                f"embeddings must be [N, D] with D > 0, got {embeddings.shape}"
+            )
         if len(embeddings) == 0:
             raise ValueError("cannot fit KNN on an empty feature bank")
+        if not np.all(np.isfinite(embeddings)):
+            raise ValueError("embeddings must contain only finite values")
         self._bank = _l2_normalize(embeddings) if self.normalize else embeddings
 
     def score(self, embeddings: np.ndarray) -> np.ndarray:
@@ -144,8 +166,12 @@ class KNNDetector:
         if self._bank is None:
             raise RuntimeError("KNNDetector must be fitted first")
         queries = np.asarray(embeddings, dtype=float)
-        if queries.ndim != 2:
-            raise ValueError(f"embeddings must be [N, D], got {queries.shape}")
+        if queries.ndim != 2 or queries.shape[1] == 0:
+            raise ValueError(
+                f"embeddings must be [N, D] with D > 0, got {queries.shape}"
+            )
+        if not np.all(np.isfinite(queries)):
+            raise ValueError("embeddings must contain only finite values")
         if self.normalize:
             queries = _l2_normalize(queries)
         k = min(self.k, len(self._bank))
@@ -185,19 +211,20 @@ def odin_scores(
     was_training = getattr(model, "training", False)
     model.eval()
     try:
-        x = inputs.clone().detach().requires_grad_(True)
-        logits = model(x)
-        if not isinstance(logits, torch.Tensor):
-            raise TypeError("Model must return a torch.Tensor of logits for ODIN")
-        scaled = logits / temperature
-        log_probs = torch.log_softmax(scaled, dim=1)
-        preds = logits.detach().argmax(dim=1)
-        target_log_prob = log_probs.gather(1, preds.view(-1, 1)).squeeze(1)
-        model.zero_grad(set_to_none=True)
-        (-target_log_prob.sum()).backward()  # type: ignore[no-untyped-call]
-        if x.grad is None:
-            raise RuntimeError("ODIN input gradient is missing")
-        perturbed = x.detach() - epsilon * x.grad.sign()
+        with torch.enable_grad():
+            x = inputs.clone().detach().requires_grad_(True)
+            logits = model(x)
+            if not isinstance(logits, torch.Tensor):
+                raise TypeError("Model must return a torch.Tensor of logits for ODIN")
+            scaled = logits / temperature
+            log_probs = torch.log_softmax(scaled, dim=1)
+            preds = logits.detach().argmax(dim=1)
+            target_log_prob = log_probs.gather(1, preds.view(-1, 1)).squeeze(1)
+            model.zero_grad(set_to_none=True)
+            (-target_log_prob.sum()).backward()  # type: ignore[no-untyped-call]
+            if x.grad is None:
+                raise RuntimeError("ODIN input gradient is missing")
+            perturbed = x.detach() - epsilon * x.grad.sign()
         with torch.no_grad():
             perturbed_logits = model(perturbed)
             probs = torch.softmax(perturbed_logits / temperature, dim=1)

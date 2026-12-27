@@ -134,17 +134,22 @@ def test_conformal_exact_quantile_and_aps() -> None:
     expected_scores = 1.0 - probs_19[:, 0]
     assert res_19.qhat == pytest.approx(float(np.sort(expected_scores)[17]))
 
-    # Non-randomized APS with qhat == 1.0 must NOT append p==0 classes.
+    # Non-randomized APS: when qhat < 1.0, trailing p==0 classes are excluded;
+    # when qhat == 1.0, p==0 classes have s(x, y) == 1.0 <= qhat so including
+    # them preserves finite-sample coverage >= 1 - alpha even when p[y] == 0.
     cp_aps = SplitConformalClassifier(alpha=0.1, score="aps", randomized=False)
-    probs_perfect = np.tile(np.array([[0.9, 0.1, 0.0]]), (20, 1))
-    targets_perfect = np.zeros(20, dtype=int)
-    # Force two calibration points to have true class=1 so k=19/20 gives qhat == 1.0.
-    targets_perfect[-2:] = 1
-    res_aps = cp_aps.fit(probs_perfect, targets_perfect)
-    assert res_aps.qhat == pytest.approx(1.0)
-    sets = cp_aps.predict_sets(np.array([[0.9, 0.1, 0.0], [1.0, 0.0, 0.0]]))
-    assert sets[0] == [0, 1]
-    assert sets[1] == [0]
+    probs_sub = np.tile(np.array([[0.9, 0.1, 0.0]]), (20, 1))
+    targets_sub = np.zeros(20, dtype=int)
+    res_sub = cp_aps.fit(probs_sub, targets_sub)
+    assert res_sub.qhat == pytest.approx(0.9)
+    assert cp_aps.predict_sets(np.array([[0.9, 0.1, 0.0]])) == [[0]]
+
+    probs_zero = np.tile(np.array([[0.5, 0.5, 0.0]]), (100, 1))
+    targets_zero = np.array([0] * 25 + [1] * 25 + [2] * 50)
+    res_zero = cp_aps.fit(probs_zero, targets_zero)
+    assert res_zero.qhat == pytest.approx(1.0)
+    ev_zero = cp_aps.evaluate(probs_zero, targets_zero)
+    assert ev_zero.empirical_coverage >= 0.90
 
     # Reject NaN/Inf probs.
     with pytest.raises(ValueError, match="finite"):
@@ -518,3 +523,147 @@ print("TORCH_FREE_TEMP_SCALING_OK")
     )
     assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
     assert "TORCH_FREE_TEMP_SCALING_OK" in proc.stdout
+
+
+def test_boundary_tolerance_clipping_and_secondary_validations(
+    tmp_path: object,
+) -> None:
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    from vision_trust.methods.calibration import IsotonicCalibrator
+    from vision_trust.methods.ood import (
+        KNNDetector,
+        feature_norm_scores,
+        fit_mahalanobis,
+        max_logit_scores,
+    )
+    from vision_trust.metrics.detection_trust import compute_detection_calibration
+    from vision_trust.metrics.drift import compute_prediction_drift
+    from vision_trust.metrics.segmentation import compute_segmentation_metrics
+    from vision_trust.metrics.uncertainty import (
+        minimum_detectable_difference,
+        paired_bootstrap_test,
+        samples_needed,
+    )
+
+    # Boundary-tolerance clipping prevents NaN NLL and dropped confidence bins.
+    p_edge = np.array([[1.0 + 5e-7, -5e-7], [0.5, 0.5]])
+    cal_edge = compute_calibration_metrics(p_edge, np.array([1, 0]), n_bins=10)
+    assert math.isfinite(cal_edge.nll)
+    assert sum(cal_edge.bin_counts) == 2
+
+    acc_edge = StreamingPixelCalibrationAccumulator(n_bins=10, ignore_index=255)
+    acc_edge.update(
+        np.zeros((2, 2), dtype=int),
+        np.zeros((2, 2), dtype=int),
+        pixel_confidence=np.full((2, 2), 1.0 + 5e-7, dtype=float),
+    )
+    res_edge = acc_edge.compute()
+    assert sum(res_edge.bin_counts) == res_edge.n_pixels == 4
+
+    # Zero-coverage segmentation abstention risk == 0.0; all-ignore preserves n_images.
+    abst_seg = compute_segmentation_abstention(
+        [
+            SegmentationPrediction(
+                "0", np.zeros((4, 4), dtype=int), pixel_confidence=np.full((4, 4), 0.3)
+            )
+        ],
+        [SegmentationInput("0", None, mask=np.zeros((4, 4), dtype=int))],
+        threshold=0.9,
+    )
+    assert abst_seg["coverage"] == 0.0
+    assert abst_seg["selective_risk"] == 0.0
+    all_ign = compute_segmentation_metrics(
+        [np.zeros((4, 4), dtype=int)], [np.full((4, 4), 255, dtype=int)]
+    )
+    assert all_ign.n_images == 1
+
+    # TIDE loc vs both tie-break: same-class overlap >= background_iou wins over both.
+    gt_tie = DetectionInput(
+        sample_id="tie",
+        image=None,
+        boxes=np.array([[0, 0, 10, 10], [2, 0, 12, 10]], dtype=float),
+        labels=np.array([1, 2], dtype=int),
+    )
+    pred_tie = DetectionPrediction(
+        sample_id="tie",
+        boxes=np.array([[6, 0, 16, 10]], dtype=float),  # IoU(c1)=0.25, IoU(c2)=0.428
+        scores=np.array([0.8], dtype=float),
+        labels=np.array([1], dtype=int),
+    )
+    tide_tie = compute_detection_slices([pred_tie], [gt_tie])["error_taxonomy"][
+        "counts"
+    ]
+    assert tide_tie["loc"] == 1 and tide_tie["both"] == 0
+
+    # Secondary helper NaN / Inf / empty / n_bins<=0 / num_classes<=0 / power checks.
+    with pytest.raises(ValueError, match="non-empty"):
+        IsotonicCalibrator().fit(np.zeros((0, 2)), np.zeros(0, dtype=int))
+    with pytest.raises(ValueError, match="finite"):
+        IsotonicCalibrator().fit(np.array([[np.nan, 0.5]]), np.array([0]))
+    with pytest.raises(ValueError, match="finite"):
+        fit_mahalanobis(
+            np.array([[np.nan, 1.0], [1.0, 2.0], [2.0, 3.0]]), np.array([0, 0, 1])
+        )
+    with pytest.raises(ValueError, match="finite"):
+        KNNDetector(k=1).fit(np.array([[np.nan, 1.0], [1.0, 2.0]]))
+    with pytest.raises(ValueError, match="finite"):
+        max_logit_scores(np.array([[np.nan, 1.0]]))
+    with pytest.raises(ValueError, match="finite"):
+        feature_norm_scores(np.array([[np.inf, 1.0]]))
+    with pytest.raises(ValueError, match="finite"):
+        compute_detection_calibration(
+            [
+                DetectionPrediction(
+                    "0", np.array([[0, 0, 5, 5.0]]), np.array([np.nan]), np.array([1])
+                )
+            ],
+            [DetectionInput("0", None, np.array([[0, 0, 5, 5.0]]), np.array([1]))],
+        )
+    with pytest.raises(ValueError, match="n_bins"):
+        compute_mask_calibration([], [], n_bins=0)
+    with pytest.raises(ValueError, match="finite"):
+        paired_bootstrap_test(np.array([np.nan, 1.0]), np.array([1.0, 0.0]))
+    with pytest.raises(ValueError, match="num_classes"):
+        compute_prediction_drift([0, 1], [0, 1], num_classes=0)
+    with pytest.raises(ValueError, match="power"):
+        minimum_detectable_difference(0.5, 100, power=0.0)
+    with pytest.raises(ValueError, match="power"):
+        samples_needed(0.05, power=1.0)
+
+    # Ultralytics COCO-80 -> COCO-91 category_id label_remap helper
+    assert isinstance(tmp_path, Path)
+    example_path = (
+        Path(__file__).resolve().parents[1] / "examples" / "ultralytics_yolo_coco.py"
+    )
+    spec = importlib.util.spec_from_file_location("yolo_example", example_path)
+    assert spec is not None and spec.loader is not None
+    # Load just the pure-Python helper via AST/exec or import when ultralytics exists
+    ann_coco = tmp_path / "coco.json"
+    ann_coco.write_text(
+        json.dumps(
+            {
+                "categories": [
+                    {"id": 1, "name": "person"},
+                    {"id": 2, "name": "bicycle"},
+                    {"id": 3, "name": "car"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    if importlib.util.find_spec("ultralytics") is not None:
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        remap = mod.build_coco_label_remap(
+            {0: "person", 1: "bicycle", 2: "car"}, ann_coco
+        )
+        assert remap == {0: 1, 1: 2, 2: 3}
+        ann_zero = tmp_path / "custom.json"
+        ann_zero.write_text(
+            json.dumps({"categories": [{"id": 0, "name": "person"}]}),
+            encoding="utf-8",
+        )
+        assert mod.build_coco_label_remap({0: "person"}, ann_zero) is None

@@ -70,6 +70,8 @@ def _is_logit_or_se_conv(
         "mask_fcn_logits",
         "fc1",
         "fc2",
+        "scale",
+        "se",
     }
     if any(part in logit_tokens for part in parts):
         return True
@@ -203,11 +205,13 @@ def _cam_from_hooks(
             _make_capture_hook(activations, gradients)
         )
         try:
-            inputs = batch.clone().detach().requires_grad_(True)
-            output = model(inputs)
-            score = score_fn(output)
-            model.zero_grad(set_to_none=True)
-            score.backward()
+            with torch.enable_grad():
+                inputs = batch.clone().detach().requires_grad_(True)
+                output = model(inputs)
+                score = score_fn(output)
+                model.zero_grad(set_to_none=True)
+                if score.requires_grad:
+                    score.backward()
         finally:
             handle.remove()
 
@@ -267,16 +271,25 @@ def _occlusion_map(
         baseline = float(score_fn(batch).sum().item())
 
     height, width = batch.shape[-2], batch.shape[-1]
+    ps_h = min(patch_size, height)
+    ps_w = min(patch_size, width)
+    ys = list(range(0, max(1, height - ps_h + 1), stride))
+    xs = list(range(0, max(1, width - ps_w + 1), stride))
+    if ys[-1] + ps_h < height:
+        ys.append(height - ps_h)
+    if xs[-1] + ps_w < width:
+        xs.append(width - ps_w)
     heat = np.zeros((height, width), dtype=np.float32)
-    ys = range(0, max(1, height - patch_size + 1), stride)
-    xs = range(0, max(1, width - patch_size + 1), stride)
+    counts = np.zeros((height, width), dtype=np.float32)
     with torch.no_grad():
         for top in ys:
             for left in xs:
                 occluded = batch.clone()
-                occluded[:, :, top : top + patch_size, left : left + patch_size] = fill
+                occluded[:, :, top : top + ps_h, left : left + ps_w] = fill
                 drop = baseline - float(score_fn(occluded).sum().item())
-                heat[top : top + patch_size, left : left + patch_size] += max(drop, 0.0)
+                heat[top : top + ps_h, left : left + ps_w] += max(drop, 0.0)
+                counts[top : top + ps_h, left : left + ps_w] += 1.0
+    heat /= np.maximum(counts, 1.0)
     return _normalise(heat)
 
 
@@ -372,16 +385,21 @@ class BoxGradCAM:
                 "No convolutional layer found for BoxGradCAM; use "
                 "BoxOcclusionAttribution for models without conv features"
             )
+        was_training = model.training
         model.eval()
-        if target_box is not None:
-            with torch.no_grad():
-                probe = model(batch.clone().detach().requires_grad_(True))
-            box_index = _match_box_index(
-                _detection_boxes(probe), target_box, box_transform
+        try:
+            if target_box is not None:
+                with torch.no_grad():
+                    probe = model(batch.clone().detach())
+                box_index = _match_box_index(
+                    _detection_boxes(probe), target_box, box_transform
+                )
+            raw, layer_name = _cam_from_hooks(
+                model, requested_layer, batch, self._score_fn(box_index)
             )
-        raw, layer_name = _cam_from_hooks(
-            model, requested_layer, batch, self._score_fn(box_index)
-        )
+        finally:
+            if was_training:
+                model.train()
         cam = _resize_map(_normalise(raw), (int(batch.shape[-2]), int(batch.shape[-1])))
         return RegionAttributionResult(
             sample_id=sample_id,
@@ -434,40 +452,47 @@ class BoxOcclusionAttribution:
         IoU rather than by raw index, so the heatmap and the drawn box refer to
         the same object.
         """
-        mapped_box: np.ndarray | None = None
-        if target_box is not None:
-            mapped_box = np.asarray(target_box, dtype=float)[:4]
-            if box_transform is not None:
-                mapped_box = np.asarray(box_transform(mapped_box), dtype=float)[:4]
-            with torch.no_grad():
-                probe = model(batch)
-            box_index = _match_box_index(
-                _detection_boxes(probe), target_box, box_transform
-            )
-
-        def score_fn(inputs: torch.Tensor) -> torch.Tensor:
-            output = model(inputs)
-            scores = _detection_scores(output)
-            if mapped_box is None:
-                return scores[box_index : box_index + 1]
-            # Track the target object by IoU across occluded frames so if another
-            # detection outranks it, we don't silently switch objects.
-            raw_boxes = _detection_boxes(output)
-            if isinstance(raw_boxes, torch.Tensor):
-                boxes_np = raw_boxes.detach().cpu().numpy()
-            else:
-                boxes_np = np.asarray(raw_boxes, dtype=float)
-            boxes_np = boxes_np.reshape(-1, 4)
-            if len(boxes_np) == 0 or len(scores) == 0:
-                return torch.zeros(1, device=batch.device)
-            ious = np.array([_iou(b, mapped_box) for b in boxes_np], dtype=float)
-            best_idx = int(np.argmax(ious))
-            if ious[best_idx] < 0.1:
-                return torch.zeros(1, device=batch.device)
-            return (scores[best_idx] * float(ious[best_idx])).reshape(1)
-
+        was_training = model.training
         model.eval()
-        heat = _occlusion_map(score_fn, batch, self.patch_size, self.stride, self.fill)
+        try:
+            mapped_box: np.ndarray | None = None
+            if target_box is not None:
+                mapped_box = np.asarray(target_box, dtype=float)[:4]
+                if box_transform is not None:
+                    mapped_box = np.asarray(box_transform(mapped_box), dtype=float)[:4]
+                with torch.no_grad():
+                    probe = model(batch)
+                box_index = _match_box_index(
+                    _detection_boxes(probe), target_box, box_transform
+                )
+
+            def score_fn(inputs: torch.Tensor) -> torch.Tensor:
+                output = model(inputs)
+                scores = _detection_scores(output)
+                if mapped_box is None:
+                    return scores[box_index : box_index + 1]
+                # Track the target object by IoU across occluded frames so if another
+                # detection outranks it, we don't silently switch objects.
+                raw_boxes = _detection_boxes(output)
+                if isinstance(raw_boxes, torch.Tensor):
+                    boxes_np = raw_boxes.detach().cpu().numpy()
+                else:
+                    boxes_np = np.asarray(raw_boxes, dtype=float)
+                boxes_np = boxes_np.reshape(-1, 4)
+                if len(boxes_np) == 0 or len(scores) == 0:
+                    return torch.zeros(1, device=batch.device)
+                ious = np.array([_iou(b, mapped_box) for b in boxes_np], dtype=float)
+                best_idx = int(np.argmax(ious))
+                if ious[best_idx] < 0.1:
+                    return torch.zeros(1, device=batch.device)
+                return (scores[best_idx] * float(ious[best_idx])).reshape(1)
+
+            heat = _occlusion_map(
+                score_fn, batch, self.patch_size, self.stride, self.fill
+            )
+        finally:
+            if was_training:
+                model.train()
         signal = float(heat.max()) > 0
         return RegionAttributionResult(
             sample_id=sample_id,
@@ -557,10 +582,15 @@ class MaskGradCAM:
                 "No convolutional layer found for MaskGradCAM; use "
                 "MaskOcclusionAttribution for models without conv features"
             )
+        was_training = model.training
         model.eval()
-        raw, layer_name = _cam_from_hooks(
-            model, requested_layer, batch, self._score_fn(class_id)
-        )
+        try:
+            raw, layer_name = _cam_from_hooks(
+                model, requested_layer, batch, self._score_fn(class_id)
+            )
+        finally:
+            if was_training:
+                model.train()
         cam = _resize_map(_normalise(raw), (int(batch.shape[-2]), int(batch.shape[-1])))
         return RegionAttributionResult(
             sample_id=sample_id,
@@ -628,8 +658,15 @@ class MaskOcclusionAttribution:
             r = region[None]
             return (probs * r).sum(dim=(-2, -1)) / r.sum().clamp(min=1.0)
 
+        was_training = model.training
         model.eval()
-        heat = _occlusion_map(score_fn, batch, self.patch_size, self.stride, self.fill)
+        try:
+            heat = _occlusion_map(
+                score_fn, batch, self.patch_size, self.stride, self.fill
+            )
+        finally:
+            if was_training:
+                model.train()
         return RegionAttributionResult(
             sample_id=sample_id,
             method=self.name,
@@ -785,84 +822,85 @@ class MaskGuidedGradCAM:
         class_id: int,
         sample_id: str = "sample",
     ) -> RegionAttributionResult:
-        if self.target_layer is not None:
-            if _find_target_layer(model, self.target_layer) is None:
-                raise ValueError(
-                    f"Target layer not found for MaskGuidedGradCAM: {self.target_layer}"
-                )
-        elif _find_target_layer(model, None) is None:
+        requested_layer = (
+            _find_target_layer(model, self.target_layer)
+            if self.target_layer is not None
+            else None
+        )
+        if self.target_layer is not None and requested_layer is None:
+            raise ValueError(
+                f"Target layer not found for MaskGuidedGradCAM: {self.target_layer}"
+            )
+        if _find_target_layer(model, self.target_layer) is None:
             raise RuntimeError(
                 "No convolutional layer found for MaskGuidedGradCAM; use "
                 "MaskOcclusionAttribution for models without conv features"
             )
+
+        region_holder: dict[str, torch.Tensor] = {}
+
+        def _region_score(output: Any) -> torch.Tensor:
+            logits = _segmentation_logits(output)
+            if class_id >= logits.shape[1]:
+                raise IndexError(
+                    f"class_id {class_id} out of range for {logits.shape[1]} classes"
+                )
+            region = region_holder.get("region")
+            if region is None:
+                predicted = logits.detach().argmax(dim=1) == class_id
+                region = predicted.float()
+                if float(region.sum()) == 0:
+                    region = torch.ones_like(region)
+                region_holder["region"] = region
+            return (
+                (logits[:, class_id] * region).sum() / region.sum().clamp(min=1.0)
+            ).reshape(1)
+
+        was_training = model.training
         model.eval()
-        layer_name = self.target_layer or _auto_layer_name(model)
-        modules = dict(model.named_modules())
-        if layer_name not in modules:
-            raise ValueError(
-                f"Target layer not found for MaskGuidedGradCAM: {layer_name}"
-            )
-        layer = modules[layer_name]
-
-        # Pass 1: standard Grad-CAM (without guided ReLU clamping) so channel weights
-        # remain faithful to the actual forward/backward pass.
-        activations, gradients = _hook_buffers()
-        capture_handle: Any = None
         try:
-            capture_handle = layer.register_forward_hook(
-                _make_capture_hook(activations, gradients)
+            # Pass 1: standard Grad-CAM via _cam_from_hooks (multi-layer fallback,
+            # 1x1 global-pool rejection, and zero-gradient detection).
+            raw_cam, layer_name = _cam_from_hooks(
+                model, requested_layer, batch, _region_score
             )
-            cam_inputs = batch.clone().detach().requires_grad_(True)
-            cam_output = model(cam_inputs)
-            logits = _segmentation_logits(cam_output)
-            predicted = logits.detach().argmax(dim=1) == class_id
-            region = predicted.float()
-            if float(region.sum()) == 0:
-                region = torch.ones_like(region)
-            cam_score = (logits[:, class_id] * region).sum() / region.sum().clamp(
-                min=1.0
+            cam_array = _resize_map(
+                _normalise(raw_cam),
+                (int(batch.shape[-2]), int(batch.shape[-1])),
             )
-            model.zero_grad(set_to_none=True)
-            cam_score.backward()  # type: ignore[no-untyped-call]
-        finally:
-            if capture_handle is not None:
-                capture_handle.remove()
+            region = region_holder["region"]
 
-        if not activations or not gradients:
-            raise RuntimeError("Guided Seg-Grad-CAM captured no gradients")
-
-        acts = activations[0].detach()
-        grads = gradients[0].detach()
-        cam = torch.relu((grads * acts).sum(dim=1))[0]
-        cam_array = _resize_map(
-            _normalise(cam.cpu().numpy()),
-            (int(batch.shape[-2]), int(batch.shape[-1])),
-        )
-
-        # Pass 2: guided backpropagation with inplace=False temporarily applied.
-        saved_inplace: list[tuple[nn.ReLU, bool]] = []
-        for module in model.modules():
-            if isinstance(module, nn.ReLU) and module.inplace:
-                saved_inplace.append((module, True))
-                module.inplace = False
-        hooks: list[Any] = []
-        try:
+            # Pass 2: guided backpropagation with inplace=False temporarily applied.
+            saved_inplace: list[tuple[nn.ReLU, bool]] = []
             for module in model.modules():
-                if isinstance(module, nn.ReLU):
-                    hooks.append(module.register_full_backward_hook(_guided_relu_hook))
-            gb_inputs = batch.clone().detach().requires_grad_(True)
-            gb_output = model(gb_inputs)
-            gb_logits = _segmentation_logits(gb_output)
-            gb_score = (gb_logits[:, class_id] * region).sum() / region.sum().clamp(
-                min=1.0
-            )
-            model.zero_grad(set_to_none=True)
-            gb_score.backward()  # type: ignore[no-untyped-call]
+                if isinstance(module, nn.ReLU) and module.inplace:
+                    saved_inplace.append((module, True))
+                    module.inplace = False
+            hooks: list[Any] = []
+            try:
+                for module in model.modules():
+                    if isinstance(module, nn.ReLU):
+                        hooks.append(
+                            module.register_full_backward_hook(_guided_relu_hook)
+                        )
+                with torch.enable_grad():
+                    gb_inputs = batch.clone().detach().requires_grad_(True)
+                    gb_output = model(gb_inputs)
+                    gb_logits = _segmentation_logits(gb_output)
+                    gb_score = (gb_logits[:, class_id] * region).sum() / (
+                        region.sum().clamp(min=1.0)
+                    )
+                    model.zero_grad(set_to_none=True)
+                    if gb_score.requires_grad:
+                        gb_score.backward()  # type: ignore[no-untyped-call]
+            finally:
+                for hook in hooks:
+                    hook.remove()
+                for relu_module, was_inplace in saved_inplace:
+                    relu_module.inplace = was_inplace
         finally:
-            for hook in hooks:
-                hook.remove()
-            for relu_module, was_inplace in saved_inplace:
-                relu_module.inplace = was_inplace
+            if was_training:
+                model.train()
 
         if gb_inputs.grad is None:
             raise RuntimeError("Guided Seg-Grad-CAM produced no input gradient")
@@ -878,6 +916,16 @@ class MaskGuidedGradCAM:
                 tensor, 2 * radius + 1, stride=1, padding=radius
             )
             combined = _normalise(smoothed[0, 0].numpy())
+
+        caveat = (
+            "all-zero Guided Seg-Grad-CAM: combined CAM and guided gradients "
+            "vanished; use mask_grad_cam or mask_occlusion instead."
+            if float(np.abs(combined).max()) == 0.0
+            else (
+                "CAM x guided backprop; sharper than plain CAM but still "
+                "coarse relative to the mask itself"
+            )
+        )
         return RegionAttributionResult(
             sample_id=sample_id,
             method=self.name,
@@ -887,10 +935,7 @@ class MaskGuidedGradCAM:
                 "class_id": class_id,
                 "target_layer": layer_name,
                 "score": "mean class logit inside the predicted region",
-                "faithfulness_caveat": (
-                    "CAM x guided backprop; sharper than plain CAM but still "
-                    "coarse relative to the mask itself"
-                ),
+                "faithfulness_caveat": caveat,
             },
         )
 

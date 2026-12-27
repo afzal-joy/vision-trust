@@ -155,13 +155,14 @@ def compute_instance_segmentation_metrics(
             fps = np.zeros(len(cls_preds), dtype=float)
             for idx, (_score, img_idx, p_mask) in enumerate(cls_preds):
                 g_m = cls_gt_masks[img_idx]
-                if g_m.shape[0] == 0:
+                unmatched = np.where(~used[img_idx])[0]
+                if unmatched.size == 0:
                     fps[idx] = 1.0
                     continue
-                ious = mask_iou(p_mask, g_m)
-                best = int(np.argmax(ious))
-                if float(ious[best]) >= thr and not used[img_idx][best]:
-                    used[img_idx][best] = True
+                ious = mask_iou(p_mask, g_m[unmatched])
+                best_local = int(np.argmax(ious))
+                if float(ious[best_local]) >= thr:
+                    used[img_idx][int(unmatched[best_local])] = True
                     tps[idx] = 1.0
                 else:
                     fps[idx] = 1.0
@@ -250,6 +251,8 @@ def compute_mask_calibration(
     n_bins: int = 10,
 ) -> DetectionCalibrationMetrics:
     """Compute confidence calibration (Mask D-ECE) over mask-IoU matched instances."""
+    if n_bins <= 0:
+        raise ValueError("n_bins must be > 0")
     if len(predictions) != len(ground_truths):
         raise ValueError("predictions and ground_truths must have equal length")
     all_scores: list[float] = []

@@ -19,10 +19,10 @@ build/
 .vscode/
 .idea/
 
-# Project run artifacts
-runs/
-artifacts/
-logs/
+# Project run artifacts (anchored so source/test subdirectories are never ignored)
+/runs/
+/artifacts/
+/logs/
 *.log
 
 # Local caches/temp
@@ -31,7 +31,7 @@ logs/
 
 # Data (anchored so it does not exclude src/vision_trust/data/)
 /data/
-configs/local/
+/configs/local/
 .commandcode/
 
 # Local-only testing assets, benchmarks, and notes
@@ -48,4 +48,6 @@ configs/local/
 /docs/release_checklist.md
 /docs/vision_trust_plain_guide.md
 /docs/benchmarks.md
+/docs/api_reference.html
+/notebooks/
 /.agents/

@@ -47,11 +47,12 @@ def fgsm_perturb(
     was_training = getattr(model, "training", False)
     model.eval()
     try:
-        inputs = images.clone().detach().requires_grad_(True)
-        outputs = model(inputs)
-        loss = torch.nn.functional.cross_entropy(outputs, labels)
-        model.zero_grad(set_to_none=True)
-        loss.backward()
+        with torch.enable_grad():
+            inputs = images.clone().detach().requires_grad_(True)
+            outputs = model(inputs)
+            loss = torch.nn.functional.cross_entropy(outputs, labels)
+            model.zero_grad(set_to_none=True)
+            loss.backward()
         if inputs.grad is None:
             raise RuntimeError("FGSM gradient is missing")
         perturbed = inputs.detach() + epsilon * inputs.grad.sign()
@@ -87,11 +88,12 @@ def pgd_perturb(
     adversarial = original.clone()
     try:
         for _ in range(steps):
-            adversarial.requires_grad_(True)
-            outputs = model(adversarial)
-            loss = torch.nn.functional.cross_entropy(outputs, labels)
-            model.zero_grad(set_to_none=True)
-            loss.backward()
+            with torch.enable_grad():
+                adversarial.requires_grad_(True)
+                outputs = model(adversarial)
+                loss = torch.nn.functional.cross_entropy(outputs, labels)
+                model.zero_grad(set_to_none=True)
+                loss.backward()
             if adversarial.grad is None:
                 raise RuntimeError("PGD gradient is missing")
             with torch.no_grad():

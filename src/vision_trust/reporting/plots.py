@@ -44,23 +44,26 @@ def save_reliability_diagram(
     filled = counts > 0
     sparse = filled & (counts < 5)
 
-    fig, ax = _new_figure((6.5, 4.2))
-    ax.bar(
-        centers[filled & ~sparse],
-        accuracies[filled & ~sparse],
-        width=width * 0.85,
-        alpha=0.85,
-        color="#4c78a8",
-        label="Accuracy (n >= 5)",
-    )
-    ax.bar(
-        centers[sparse],
-        accuracies[sparse],
-        width=width * 0.85,
-        alpha=0.35,
-        color="#4c78a8",
-        label="Accuracy (n < 5, noisy)",
-    )
+    fig, ax = _new_figure((6.5, 4.4))
+    dense = filled & ~sparse
+    if dense.any():
+        ax.bar(
+            centers[dense],
+            accuracies[dense],
+            width=width * 0.85,
+            alpha=0.85,
+            color="#4c78a8",
+            label="Accuracy (n >= 5)",
+        )
+    if sparse.any():
+        ax.bar(
+            centers[sparse],
+            accuracies[sparse],
+            width=width * 0.85,
+            alpha=0.35,
+            color="#4c78a8",
+            label="Accuracy (n < 5, noisy)",
+        )
     ax.plot(
         centers[filled],
         confidences[filled],
@@ -98,19 +101,20 @@ def save_reliability_diagram(
     ax.set_title(title)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1.02)
-    ax.legend(loc="upper left", fontsize=7)
+    ax.legend(loc="upper left", fontsize=7, framealpha=0.9)
     if counts.sum() > 0:
-        ax.text(
-            0.98,
-            0.02,
-            f"n={int(counts.sum())}  |  numbers below axis = sample count",
-            ha="right",
+        fig.text(
+            0.5,
+            0.01,
+            f"n={int(counts.sum())}  |  numbers below axis = sample count per bin",
+            ha="center",
             va="bottom",
-            transform=ax.transAxes,
             fontsize=7,
             color="#666666",
         )
-    fig.tight_layout()
+        fig.tight_layout(rect=(0.0, 0.04, 1.0, 1.0))
+    else:
+        fig.tight_layout()
     fig.savefig(path, dpi=150)
     fig.clear()
     return path
@@ -177,7 +181,7 @@ def save_corruption_plot(
 ) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = _new_figure((8, 4))
+    fig, ax = _new_figure((8.0, 4.8))
     all_xs: set[int] = set()
     for name, severities in by_corruption.items():
         xs = sorted(int(s) for s in severities.keys())
@@ -190,9 +194,17 @@ def save_corruption_plot(
     ax.set_ylabel(ylabel)
     ax.set_ylim(-0.02, 1.08)
     ax.set_title(title)
-    ax.legend(fontsize=7, ncol=2, loc="lower left", framealpha=0.85)
+    if by_corruption:
+        ncols = min(4, max(1, len(by_corruption)))
+        ax.legend(
+            fontsize=7.5,
+            ncol=ncols,
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.16),
+            framealpha=0.9,
+        )
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
     fig.clear()
     return path
 
@@ -233,16 +245,17 @@ def save_per_class_bar(
     ax.barh(positions, values, color=colours)
     ax.set_yticks(positions)
     ax.set_yticklabels(labels, fontsize=8)
-    ax.set_xlim(0, 1)
+    ax.set_xlim(0, 1.14)
+    ax.set_xticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.set_xlabel(ylabel)
     ax.set_title(title)
     for position, value in zip(positions, values, strict=True):
         ax.text(
-            min(value + 0.01, 0.99),
+            min(value + 0.015, 1.02),
             float(position),
             f"{value:.3f}",
             va="center",
-            fontsize=7,
+            fontsize=7.5,
         )
     if highlight_below is not None:
         ax.axvline(highlight_below, color="#c44e52", linestyle="--", linewidth=1)
@@ -265,7 +278,6 @@ def save_score_histogram(
     scores_arr = np.asarray(scores, dtype=float)
     scores_arr = scores_arr[np.isfinite(scores_arr)]
     fig, ax = _new_figure((6, 4))
-    ax.hist(scores_arr, bins=20, color="#4c72b0", alpha=0.8)
     if scores_arr.size > 0:
         lo = float(scores_arr.min())
         hi = float(scores_arr.max())
@@ -273,7 +285,15 @@ def save_score_histogram(
             lo = min(lo, float(threshold))
             hi = max(hi, float(threshold))
         pad = max(0.05, 0.05 * (hi - lo))
-        ax.set_xlim(lo - pad, hi + pad)
+        x_lo, x_hi = lo - pad, hi + pad
+        b_lo, b_hi = (lo, hi) if hi > lo else (x_lo, x_hi)
+        bin_edges = np.linspace(b_lo, b_hi, 21).tolist()
+        ax.hist(
+            scores_arr, bins=bin_edges, color="#4c72b0", alpha=0.82, edgecolor="#fff"
+        )
+        ax.set_xlim(x_lo, x_hi)
+    else:
+        ax.hist(scores_arr, bins=20, color="#4c72b0", alpha=0.82)
     ax.margins(y=0.12)
     if threshold is not None:
         ax.axvline(threshold, color="#c44e52", linestyle="--", label="threshold")

@@ -109,12 +109,12 @@ def compute_prediction_drift(
     num_classes: int | None = None,
 ) -> dict[str, Any]:
     """Compute PSI, base-2 JS divergence, and TV distance for discrete predictions."""
+    if num_classes is not None and int(num_classes) < 1:
+        raise ValueError("num_classes must be >= 1")
     ref = _as_labels(ref_labels, "ref_labels")
     cur = _as_labels(cur_labels, "cur_labels")
     max_obs = int(max(ref.max(), cur.max()))
     k = max(max_obs + 1, int(num_classes)) if num_classes is not None else max_obs + 1
-    if k < 1:
-        raise ValueError("num_classes must be >= 1")
 
     ref_counts = np.bincount(ref, minlength=k)[:k]
     cur_counts = np.bincount(cur, minlength=k)[:k]

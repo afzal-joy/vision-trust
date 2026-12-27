@@ -207,16 +207,15 @@ def compute_detection_metrics(
                 if not cls_mask.any():
                     false_positives[entry_index] = 1.0
                     continue
-                candidate_idx = np.where(cls_mask)[0]
+                candidate_idx = np.where(cls_mask & (~used[img_index]))[0]
+                if candidate_idx.size == 0:
+                    false_positives[entry_index] = 1.0
+                    continue
                 ious = box_iou(pred_boxes[box_index], target.boxes[candidate_idx])
-                best_local = int(np.argmax(ious)) if ious.size else -1
-                best_iou = float(ious[best_local]) if ious.size else 0.0
-                gt_index = int(candidate_idx[best_local]) if best_local >= 0 else -1
-                if (
-                    gt_index >= 0
-                    and best_iou >= threshold
-                    and not used[img_index][gt_index]
-                ):
+                best_local = int(np.argmax(ious))
+                best_iou = float(ious[best_local])
+                gt_index = int(candidate_idx[best_local])
+                if best_iou >= threshold:
                     true_positives[entry_index] = 1.0
                     used[img_index][gt_index] = True
                 else:
